@@ -230,4 +230,8 @@ example : (denoteQuery {} [] (testerT "Red" redT)
 example : (denoteQuery {} [] (testerT "Red" redT)
     (some (colorBox ++ [("Color", [⟨"Blue", []⟩])]))).isNone := by query_rfl
 
+/-- Real-valued datatype fields use Strata's real-number type. -/
+example : dtArgSortOK { dts := [("RBox", [⟨"B", [("RBox..r", .prim .real)]⟩])] }
+    (.prim .real) = true := by rfl
+
 end Strata.SMT.DT.Test

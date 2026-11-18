@@ -45,6 +45,7 @@ module
 public import Strata.DL.SMT.Term
 import all Strata.DL.SMT.Term
 public import Strata.DL.SMT.SmtArray
+public import Strata.Util.Real
 public import Strata.Util.HList
 import all Strata.Util.HList
 
@@ -255,6 +256,7 @@ noncomputable def SmtArrayTheory : ArrayTheory where
 @[reducible] def TermType.denoteTyped (σ : SortInterp) (𝒜 : ArrayTheory) : TermType → Type
   | .prim .bool => Bool
   | .prim .int => Int
+  | .prim .real => Strata.Util.Real
   | .prim (.bitvec n) => BitVec n
   | .prim .string => SmtStr
   | .option ty => Option (TermType.denoteTyped σ 𝒜 ty)
@@ -479,7 +481,7 @@ noncomputable def Term.denoteTyped
       | .int i => (i : TermType.denoteTyped σ 𝒜 (TermPrim.int i).typeOf)
       | .string s => (s : TermType.denoteTyped σ 𝒜 (TermPrim.string s).typeOf)
       | .bitvec b => (b : TermType.denoteTyped σ 𝒜 (TermPrim.bitvec b).typeOf)
-      | .real _ => ())
+      | .real r => (Strata.Util.Real.ofRat r.toRat : TermType.denoteTyped σ 𝒜 (TermPrim.real r).typeOf))
   | .var v =>
     let ⟨_, heq⟩ := Term.typeCheck_var_inv h
     cast (by rw [← heq]) (env v)

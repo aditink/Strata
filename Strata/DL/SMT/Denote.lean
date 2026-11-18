@@ -8,6 +8,7 @@ module
 public import Strata.DL.SMT.SmtArray
 public import Strata.DL.SMT.DenoteDatatypes
 public import Strata.Languages.Core.SMTEncoder
+public import Strata.Util.Real
 import Std.Tactic.BVDecide.Normalize.Prop
 
 public section
@@ -155,8 +156,7 @@ end
   | .bool => return fun _ => Prop
   | .int => return fun _ => Int
   | .bitvec n => return fun _ => BitVec n
-  -- We don't have access to `Real` in `Strata`, so we leave it as `none` for now.
-  | .real => none -- fin _ => Real
+  | .real => return fun _ => Strata.Util.Real
   | .string => return fun _ => Strata.SmtStr
   | .regex => none
 
@@ -1648,6 +1648,11 @@ noncomputable def denoteQuery (ctx : Core.SMT.Context) (assums : List Term) (con
   let dts ← match dts? with
     | some dts => some dts
     | none => if ctx.seenDatatypes.isEmpty then some [] else ctx.denotedDatatypes
+  let datatypeNames := dts.map Prod.fst
+  let constructorNames := dts.flatMap fun (_, cs) => cs.map (·.name)
+  let selectorNames := dts.flatMap fun (_, cs) => cs.flatMap fun c => c.args.map Prod.fst
+  if !dtUniqueNames datatypeNames || !dtUniqueNames constructorNames ||
+      !dtUniqueNames selectorNames then none
   let stmt := assums.foldr (.app .implies [·, ·] (.prim .bool)) conc
   let t := ctx.axms.toList.foldr (.app .implies [·, ·] (.prim .bool)) stmt
   let uss := ctx.sorts.toList.reverse

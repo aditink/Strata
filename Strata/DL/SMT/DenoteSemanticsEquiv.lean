@@ -62,6 +62,10 @@ private theorem dsget_int (sctx) (h) (sdi) :
     (denoteSort sctx (.prim .int)).get h sdi = Int := by
   rfl
 
+private theorem dsget_real (sctx) (h) (sdi) :
+    (denoteSort sctx (.prim .real)).get h sdi = Strata.Util.Real := by
+  rfl
+
 /-- `denoteSort` at the `string` primitive sort evaluates to `SmtStr`. -/
 private theorem dsget_str (sctx) (h) (sdi) :
     (denoteSort sctx (.prim .string)).get h sdi = Strata.SmtStr := by
@@ -80,6 +84,7 @@ private theorem dsget_bv (sctx) {n : Nat} (h) (sdi) :
 def DenoteTValType : TermType → Type
   | .prim .bool        => Prop
   | .prim .int         => Int
+  | .prim .real        => Strata.Util.Real
   | .prim .string      => Strata.SmtStr
   | .prim (.bitvec n)  => BitVec n
   | _                  => PUnit
@@ -95,14 +100,14 @@ def PrimValEquiv : (τ : TermType) → TermType.denoteTyped σ SmtArrayTheory τ
   | .prim .int,        i, j => i = j
   | .prim .string,     s, t => s = t
   | .prim (.bitvec _), x, y => x = y
-  | .prim .real,       _, _ => False
+  | .prim .real,       x, y => x = y
   | .prim .regex,      _, _ => False
   | .option _,         _, _ => False
   | .constr _ _,       _, _ => False
 
 /-- Transport a primitive `denoteTerm` value (living in `(denoteSort sctx τ).get h sdi`) into the concrete
     `DenoteTValType τ`, so it can be fed to `PrimValEquiv`. Base sorts use the `dsget_*` reductions;
-    all other sorts are unreachable (`.real`/`.regex` are not denotable; `.option`/`.constr`
+    all other sorts are unreachable (`.regex` is not denotable; `.option`/`.constr`
     are handled by `ValEquiv` directly), so their values are irrelevant. -/
 def toTVal : (sctx : SortContext) → (τ : TermType) → (h : (denoteSort sctx τ).isSome) →
     (sdi : SortDenoteInput sctx) → (denoteSort sctx τ).get h sdi → DenoteTValType τ
@@ -110,7 +115,7 @@ def toTVal : (sctx : SortContext) → (τ : TermType) → (h : (denoteSort sctx 
   | sctx, .prim .int,        h, sdi, x => cast (dsget_int sctx h sdi) x
   | sctx, .prim .string,     h, sdi, x => cast (dsget_str sctx h sdi) x
   | sctx, .prim (.bitvec _), h, sdi, x => cast (dsget_bv sctx h sdi) x
-  | _,    .prim .real,       _, _,   _ => ⟨⟩
+  | sctx, .prim .real,       h, sdi, x => cast (dsget_real sctx h sdi) x
   | _,    .prim .regex,      _, _,   _ => ⟨⟩
   | _,    .option _,         _, _,   _ => ⟨⟩
   | _,    .constr _ _,       _, _,   _ => ⟨⟩
@@ -388,7 +393,11 @@ private theorem ValEquiv_eq_iff {sctx : SortContext} {τ : TermType}
       have hax : a = x := ha.trans (eq_of_heq (by simp only [toTVal]; exact cast_heq _ _))
       have hby : b = y := hb.trans (eq_of_heq (by simp only [toTVal]; exact cast_heq _ _))
       exact ⟨fun hab => by rw [← hax, ← hby]; exact hab, fun hxy => by rw [hax, hby]; exact hxy⟩
-    | real => simp [denoteSort, denotePrimSort] at h
+    | real =>
+      simp only [PrimValEquiv] at ha hb
+      have hax : a = x := ha.trans (eq_of_heq (by simp only [toTVal]; exact cast_heq _ _))
+      have hby : b = y := hb.trans (eq_of_heq (by simp only [toTVal]; exact cast_heq _ _))
+      exact ⟨fun hab => by rw [← hax, ← hby]; exact hab, fun hxy => by rw [hax, hby]; exact hxy⟩
     | regex => simp [denoteSort, denotePrimSort] at h
 termination_by sizeOf τ
 decreasing_by all_goals (try subst_vars) <;> simp_wf <;> omega
@@ -442,7 +451,13 @@ private theorem ValEquiv_cover {sctx : SortContext} (ty : TermType)
       · intro x
         exact ⟨toTVal sctx (.prim (.bitvec n)) h sdi x, rfl⟩
     | real =>
-      simp only [denoteSort, denotePrimSort, Option.isSome] at h; exact absurd h Bool.false_ne_true
+      constructor
+      · intro a
+        refine ⟨cast (dsget_real sctx h sdi).symm a, ?_⟩
+        show a = toTVal sctx (.prim .real) h sdi (cast (dsget_real sctx h sdi).symm a)
+        simp only [toTVal]; exact eq_of_heq (cast_heq _ _).symm
+      · intro x
+        exact ⟨toTVal sctx (.prim .real) h sdi x, rfl⟩
     | regex =>
       simp only [denoteSort, denotePrimSort, Option.isSome] at h; exact absurd h Bool.false_ne_true
   | option ty' =>

@@ -22,6 +22,8 @@ import all Strata.Util.OrderedSet
 import all Strata.Languages.Core.SMTEncoder
 import Strata.Languages.Core
 import Strata.Languages.Core.DDMTransform.Translate
+import Strata.Transform.FilterProcedures
+import Strata.Transform.ProcedureInlining
 import Strata.Languages.Core.ProgramEval
 
 -- For some reason shake wants to meta import the following
@@ -87,24 +89,22 @@ abbrev coreVCs := List (Env × Imperative.ProofObligation Expression)
     message), symbolic evaluation, or obligation extraction. -/
 def genVCsWithError (program : Program) (options : VerifyOptions := .default) :
     Except String coreVCs := do
-  -- Boole programs arrive with structured bodies and no calls. Type-check them,
-  -- then mirror the prefix of `transformPipelinePhases` that still applies:
-  -- termination checks for recursive functions and well-formedness checks for
-  -- function preconditions (both add obligations the full `Core.verify` pipeline
-  -- emits), the rewrite of checked sequence operations to their total twins, then
-  -- the loop phases, then `preSymbolicEvalPipelinePhases`.
-  -- Without `precondElimPipelinePhase`, any function declared with a
-  -- `requires` makes `extractObligations` fail ("still carries a
-  -- precondition"), so `gen_smt_vcs` silently produced no goals for such
-  -- programs.
-  let phases := [typeCheckPipelinePhase options, termCheckPipelinePhase,
-                 precondElimPipelinePhase, seqTotalizePipelinePhase,
-                 insertLoopInvariantAssertsPipelinePhase,
-                 loopElimPipelinePhase] ++ preSymbolicEvalPipelinePhases
-  -- Validate phase composition from Boole's guaranteed invariants (structured
-  -- bodies, no calls).
-  let _ ← (ValidatedPipeline.ofListFrom
-              (factSet![.noCFGBodies, .noCalls]) phases).mapError
+  -- Preserve the call-free Boole path. For targeted Core verification,
+  -- inline non-recursive bodies and reject any remaining calls before the
+  -- standard pipeline can replace them with contracts.
+  let (phases, initialFacts) : List PipelinePhase × ProgramFactSet := match options.proceduresToVerify with
+    | none =>
+      ([typeCheckPipelinePhase options, termCheckPipelinePhase,
+        precondElimPipelinePhase, seqTotalizePipelinePhase,
+        insertLoopInvariantAssertsPipelinePhase, loopElimPipelinePhase]
+        ++ preSymbolicEvalPipelinePhases, factSet![.noCFGBodies, .noCalls])
+    | some roots =>
+      ([ProgramFact.assertPhase .wellFormedCalls, filterProceduresPipelinePhase roots,
+        ProgramFact.assertPhase .noCFGBodies, procedureInliningPipelinePhase,
+        filterProceduresPipelinePhase roots, ProgramFact.assertPhase .noCalls]
+        ++ transformPipelinePhases options ++ preSymbolicEvalPipelinePhases,
+        ProgramFactSet.empty)
+  let _ ← (ValidatedPipeline.ofListFrom initialFacts phases).mapError
             (s!"invalid phase pipeline: {·}")
   -- The factory is seeded with Core.Factory so monomorphizeFunctions can look
   -- up built-in polymorphic functions.
@@ -128,12 +128,21 @@ def genVCsWithError (program : Program) (options : VerifyOptions := .default) :
   let oblProgram ← separated.mapError (s!"phase 'separateVarNames' failed: {·}")
   let obligations ← (Core.ObligationExtraction.extractObligations oblProgram).mapError
     (s!"obligation extraction failed: {·}")
-  let E := match Core.buildEnv options monoProgram monoState.factory with
+  let E ← match Core.buildEnv options monoProgram monoState.factory with
     | .ok (initE, _) =>
       match Program.eval initE with
-      | .ok (pEs, _) => pEs.head?.getD initE
-      | .error _ => initE
-    | .error _ => Env.init (empty_factory := true)
+      | .ok (pEs, _) =>
+        match pEs.head? with
+        | some E => .ok E
+        | none =>
+          if options.proceduresToVerify.isSome then .error "program evaluation returned no environment"
+          else .ok initE
+      | .error e =>
+        if options.proceduresToVerify.isSome then .error s!"program evaluation failed: {e}"
+        else .ok initE
+    | .error e =>
+      if options.proceduresToVerify.isSome then .error s!"environment construction failed: {e}"
+      else .ok (Env.init (empty_factory := true))
   return obligations.toList.map (fun ob => (E, ob))
 
 /-- Generate the verification conditions of `program`, or `none` if a step
