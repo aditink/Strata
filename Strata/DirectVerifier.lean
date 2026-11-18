@@ -7,9 +7,13 @@ module
 
 public import Strata.MetaVerifier
 public import Strata.Languages.Core.DDMTransform.Translate
+public meta import Lean.Meta.Tactic.Util
+public meta import Lean.Meta.Tactic.Unfold
 public meta import Lean.Meta.Tactic.Rewrite
 public meta import Lean.Meta.Tactic.Replace
 public meta import Lean.Meta.Eval
+import Lean.Meta.Tactic.Util -- shake: keep
+import Lean.Meta.Tactic.Unfold -- shake: keep
 import Lean.Meta.Tactic.Rewrite -- shake: keep
 import Lean.Meta.Tactic.Replace -- shake: keep
 import Lean.Meta.Eval -- shake: keep
