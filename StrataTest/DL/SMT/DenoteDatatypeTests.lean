@@ -8,6 +8,7 @@ module
 import all Strata.DL.SMT.Denote
 import all Strata.DL.SMT.DenoteDatatypes
 import all Strata.Languages.Core.SMTEncoder
+import all Strata.Util.OrderedSetProps
 
 /-! # Denotation of datatype operations
 
@@ -74,9 +75,43 @@ private def isBoxRed : Term := .app (.datatype_op .tester "Box") [redT] (.prim .
 example : (denoteColorBox isBoxRed).isNone := by rfl
 
 /-- A datatype without a value, or with a field the carrier cannot hold, is refused. -/
-example : (denoteQuery {} [] isRedT
+example : (denoteQuery {} [] (.prim (.bool true))
     (some [("Inf", [⟨"C", [("Inf..x", .constr "Inf" [])]⟩])])).isNone := by rfl
+example : (denoteQuery {} [] (.prim (.bool true))
+    (some [("RBox", [⟨"B", [("RBox..r", .prim .regex)]⟩])])).isNone := by rfl
+
+/-- Real-valued datatype fields use Strata's real-number type. -/
+example : dtArgSortOK { dts := [("RBox", [⟨"B", [("RBox..r", .prim .real)]⟩])] }
+    (.prim .real) = true := by rfl
+example : (denoteQuery {} [] (.prim (.bool true))
+    (some [("RBox", [⟨"B", [("RBox..r", .prim .real)]⟩])])).isSome := by rfl
+
+/-- Duplicate datatype, constructor, and selector names must not create inconsistent carriers. -/
 example : (denoteQuery {} [] isRedT
-    (some [("RBox", [⟨"B", [("RBox..r", .prim .real)]⟩])])).isNone := by rfl
+    (some [("Color", [⟨"Red", []⟩]), ("Color", [⟨"Green", []⟩])])).isNone := by rfl
+example : (denoteQuery {} [] isRedT
+    (some [("Color", [⟨"Red", []⟩, ⟨"Red", []⟩])])).isNone := by rfl
+example : (denoteQuery {} [] isRedT
+    (some [("Color", [⟨"Red", [("field", .prim .int)]⟩,
+                       ⟨"Green", [("field", .prim .int)]⟩])])).isNone := by rfl
+example : (denoteQuery { sorts := .ofArrayUnchecked #[{ name := "Color", arity := 0 }] }
+    [] isRedT (some colorBox)).isNone := by
+  simp [denoteQuery, colorBox, dtUniqueNames, dtFieldsDenotable, dtArgSortOK,
+    dtAllInhabited, dtInhabited, dtUnspecUFs, dtSubstituteIS, mkISContext,
+    mkISContext.go, SortContext.isDatatype,
+    Strata.Util.OrderedSet.toList, Strata.Util.OrderedSet.ofArrayUnchecked,
+    Strata.Util.OrderedKeyedSet.toList_ofArrayUnchecked,
+    Strata.Util.OrderedKeyedSet.toList_empty]
+
+/-- A defined function may not shadow a selector's unspecified-value function. -/
+example :
+    let f : IF := { id := "IntBox..v$unspec", args := [{ id := "x", ty := .constr "IntBox" [] }],
+                    out := .prim .int, body := .prim (.int 0) }
+    (denoteQuery { ifs := .ofArrayUnchecked #[f] } [] isRedT (some colorBox)).isNone := by
+  simp [denoteQuery, colorBox, dtUniqueNames, dtFieldsDenotable, dtArgSortOK,
+    dtAllInhabited, dtInhabited, dtUnspecUFs, dtSubstituteIS, mkISContext,
+    mkISContext.go, SortContext.isDatatype,
+    Strata.Util.OrderedSet.toList,
+    Strata.Util.OrderedKeyedSet.toList_ofArrayUnchecked]
 
 end Strata.SMT.DT.Test

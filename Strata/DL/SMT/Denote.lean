@@ -8,6 +8,7 @@ module
 public import Strata.DL.SMT.SmtArray
 public import Strata.DL.SMT.DenoteDatatypes
 public import Strata.Languages.Core.SMTEncoder
+public import Strata.Util.Real
 import Std.Tactic.BVDecide.Normalize.Prop
 
 public section
@@ -155,8 +156,7 @@ end
   | .bool => return fun _ => Prop
   | .int => return fun _ => Int
   | .bitvec n => return fun _ => BitVec n
-  -- We don't have access to `Real` in `Strata`, so we leave it as `none` for now.
-  | .real => none -- fin _ => Real
+  | .real => return fun _ => Strata.Util.Real
   | .string => return fun _ => String
   | .regex => none
 
@@ -1560,6 +1560,10 @@ def dtUnspecUFs (ds : DT.Decls) : List UF :=
   ds.flatMap fun (d, cs) => cs.flatMap fun c => c.args.map fun (sel, fty) =>
     { id := sel ++ "$unspec", args := [.constr d []], out := fty }
 
+@[expose] def dtUniqueNames : List String → Bool
+  | [] => true
+  | name :: names => !(names.any (· == name)) && dtUniqueNames names
+
 /-- Are the field sorts of these datatypes ones the carrier can hold: primitive sorts
 that denote, and declared datatype sorts? -/
 def dtFieldsDenotable (sctx : SortContext) : Bool :=
@@ -1601,6 +1605,11 @@ noncomputable def denoteQuery (ctx : Core.SMT.Context) (assums : List Term) (con
   let dts ← match dts? with
     | some dts => some dts
     | none => if ctx.seenDatatypes.isEmpty then some [] else ctx.denotedDatatypes
+  let datatypeNames := dts.map Prod.fst
+  let constructorNames := dts.flatMap fun (_, cs) => cs.map (·.name)
+  let selectorNames := dts.flatMap fun (_, cs) => cs.flatMap fun c => c.args.map Prod.fst
+  if !dtUniqueNames datatypeNames || !dtUniqueNames constructorNames ||
+      !dtUniqueNames selectorNames then none
   let stmt := assums.foldr (.app .implies [·, ·] (.prim .bool)) conc
   let t := ctx.axms.toList.foldr (.app .implies [·, ·] (.prim .bool)) stmt
   let uss := ctx.sorts.toList.reverse
@@ -1609,8 +1618,10 @@ noncomputable def denoteQuery (ctx : Core.SMT.Context) (assums : List Term) (con
   let sctx : SortContext := ⟨uss, iss, dts⟩
   -- fields the carrier can hold, no empty carrier, and the selector functions' names free
   if !dtFieldsDenotable sctx || !dtAllInhabited sctx then none
+  if datatypeNames.any (fun d => ctx.sorts.toList.any (·.name == d)) then none
   let unspec := dtUnspecUFs dts
-  if unspec.any (fun u => ctx.ufs.toList.any (·.id == u.id)) then none
+  if unspec.any (fun u => ctx.ufs.toList.any (·.id == u.id) ||
+      ctx.ifs.toList.any (·.id == u.id)) then none
   let ufs := unspec ++ ctx.ufs.toList.reverse
   let ifs := ctx.ifs.toList.reverse
   (denoteBoolTermFromContext uss iss ufs ifs t dts).map PLift.down
