@@ -3,11 +3,18 @@
 
   SPDX-License-Identifier: Apache-2.0 OR MIT
 -/
-import Strata.MetaVerifier
-import Strata.Languages.Core.DDMTransform.Translate
-import Lean.Meta.Tactic.Rewrite
-import Lean.Meta.Tactic.Replace
-import Lean.Meta.Eval
+module
+
+public import Strata.MetaVerifier
+public import Strata.Languages.Core.DDMTransform.Translate
+public meta import Lean.Meta.Tactic.Rewrite
+public meta import Lean.Meta.Tactic.Replace
+public meta import Lean.Meta.Eval
+import Lean.Meta.Tactic.Rewrite -- shake: keep
+import Lean.Meta.Tactic.Replace -- shake: keep
+import Lean.Meta.Eval -- shake: keep
+
+public section
 
 open Lean Meta Elab Tactic
 
