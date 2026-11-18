@@ -134,6 +134,7 @@ import Strata.DL.SMT.RegexMatchProps
 
 /- Other -/
 import Strata.MetaVerifier
+import Strata.DirectVerifier
 
 /- Pipeline -/
 import Strata.Pipeline.Diagnostic
