@@ -20,7 +20,7 @@ example : Strata.DirectVerifier.Correct directCallProgram
     { procedure := "property__value", obligation := "value" } := by
   gen_direct_vcs
   repeat' constructor
-  all_goals intros <;> simp_all
+  all_goals intros <;> simp_all [denoteBoolTermFromContext.closeTermEnv]
 
 example : (Strata.DirectVerifier.genVCs directCallProgram
     { procedure := "property__value", obligation := "missing" }).isNone = true := by
