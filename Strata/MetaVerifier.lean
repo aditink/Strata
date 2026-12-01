@@ -99,10 +99,10 @@ def genVCsWithError (program : Program) (options : VerifyOptions := .default) :
         insertLoopInvariantAssertsPipelinePhase, loopElimPipelinePhase]
         ++ preSymbolicEvalPipelinePhases, factSet![.noCFGBodies, .noCalls])
     | some roots =>
-      ([ProgramFact.assertPhase .wellFormedCalls, filterProceduresPipelinePhase roots,
+      ([typeCheckPipelinePhase options, filterProceduresPipelinePhase roots,
         ProgramFact.assertPhase .noCFGBodies, procedureInliningPipelinePhase,
         filterProceduresPipelinePhase roots, ProgramFact.assertPhase .noCalls]
-        ++ transformPipelinePhases options ++ preSymbolicEvalPipelinePhases,
+        ++ (transformPipelinePhases options).drop 1 ++ preSymbolicEvalPipelinePhases,
         ProgramFactSet.empty)
   let _ ← (ValidatedPipeline.ofListFrom initialFacts phases).mapError
             (s!"invalid phase pipeline: {·}")
