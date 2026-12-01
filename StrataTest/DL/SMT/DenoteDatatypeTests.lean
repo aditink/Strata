@@ -107,9 +107,7 @@ example : dtAllInhabited { dts :=
     [("A", [⟨"MkA", [("A..b", .constr "B" [])]⟩]), ("B", [⟨"MkB", [("B..a", .constr "A" [])]⟩])] }
     = false := by decide
 
-/-- Fields of real, uninterpreted, array or option sort cannot be held by the carrier. -/
-example : dtFieldsDenotable { dts := [("R", [⟨"MkR", [("R..r", .prim .real)]⟩])] } = false := by
-  decide
+/-- Fields of uninterpreted, array or option sort cannot be held by the carrier. -/
 example : dtFieldsDenotable { uss := [⟨"U", 0⟩], dts := [("R", [⟨"MkR", [("R..u", .constr "U" [])]⟩])] }
     = false := by decide
 example : dtFieldsDenotable { dts :=
@@ -225,8 +223,6 @@ example : (denoteQuery {} [] (testerT "Red" redT) (some colorBox)).isSome := by 
 value, a field the carrier cannot hold, or a name declared twice. -/
 example : (denoteQuery {} [] (testerT "Red" redT)
     (some (colorBox ++ [("Inf", [⟨"C", [("Inf..x", .constr "Inf" [])]⟩])]))).isNone := by query_rfl
-example : (denoteQuery {} [] (testerT "Red" redT)
-    (some (colorBox ++ [("RBox", [⟨"B", [("RBox..r", .prim .real)]⟩])]))).isNone := by query_rfl
 example : (denoteQuery {} [] (testerT "Red" redT)
     (some (colorBox ++ [("Color", [⟨"Blue", []⟩])]))).isNone := by query_rfl
 

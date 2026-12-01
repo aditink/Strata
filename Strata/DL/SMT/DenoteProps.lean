@@ -1143,9 +1143,9 @@ def dtPayloadDefault (sctx : SortContext) (sΓ : SortDenoteInput sctx) :
     (pty : TermPrimType) → (denotePrimSort sctx pty).elim Unit (fun f => f sΓ)
   | .bool => True
   | .int => (0 : Int)
-  | .real => ()
+  | .real => Strata.Util.Real.ofRat 0
   | .bitvec n => (0 : BitVec n)
-  | .string => ""
+  | .string => default
   | .regex => ()
 
 /-- The lists a `flatMap` joins have no duplicates if the result has none. -/
