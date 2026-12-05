@@ -1071,11 +1071,13 @@ mutual
     sort (`τ = res.ty`), and the two values are related by the `ValEquiv` logical relation (which at `bool`
     is the Bool-reflects-Prop correspondence). Assumes the environments correspond (`EnvCorr`,
     which includes agreeing on `div`/`mod` at a zero divisor), and pins the array theory to
-    `SmtArrayTheory` so the array cases coincide with `denoteTerm`. -/
+    `SmtArrayTheory` so the array cases coincide with `denoteTerm`. The typed
+    context has no datatype declarations: its reserved datatype UFs are not part
+    of this relation to the partial semantics' canonical datatype values. -/
 theorem Term.denoteTyped_denoteTerm_agree
     {ctx : Context} {ufInterp : UFInterp σ SmtArrayTheory} {env : VarEnv σ SmtArrayTheory} {tdi : TermDenoteInput ctx}
     (hEnv : EnvCorr dz mz ufInterp env tdi)
-    {tyctx : TypedContext}
+    {tyctx : TypedContext} (hNoDatatypes : tyctx.dts = [])
     (tm : Term) (τ : TermType) (htc : Term.typeCheck tyctx tm = .ok τ)
     (res : TermDenoteResult ctx) (hden : denoteTerm ctx tm = some res) :
     ∃ (hty : τ = res.ty),
@@ -1169,7 +1171,7 @@ theorem Term.denoteTyped_denoteTerm_agree
     cases hdt : denoteTerm ctx t with
     | none => simp [denoteTerm, hdt] at hden
     | some rt =>
-      obtain ⟨hty_t, hrel_t⟩ := Term.denoteTyped_denoteTerm_agree hEnv t
+      obtain ⟨hty_t, hrel_t⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t
         (Term.typeCheck_some_inv htc).1 (Term.typeCheck_some_inv htc).2.1 rt hdt
       obtain ⟨rty, rh, rres⟩ := rt
       cases hty_t
@@ -1214,7 +1216,7 @@ theorem Term.denoteTyped_denoteTerm_agree
                   (tdi.htΓ.huf.ha i hi_ctx).symm.trans hidx
                 have argsrel : ArgsEquiv tdi f.args
                     (Term.denoteTypedArgs ufInterp env dz mz args f.args hargs) as :=
-                  Term.denoteTypedArgs_denoteTerms_agree hEnv args f.args hargs as hda
+                  Term.denoteTypedArgs_denoteTerms_agree hEnv hNoDatatypes args f.args hargs as hda
                 rw [Term.denoteTyped_uf ufInterp env dz mz f args rty f.out htc hargs rfl]
                 simp only [cast_eq]
                 apply uf_ValEquiv_transport ufInterp f (tdi.tΓ.ufs[i]'hi_ufs).uf hufeq
@@ -1240,7 +1242,7 @@ theorem Term.denoteTyped_denoteTerm_agree
           | none => rw [hda] at hden; simp at hden
           | some ares =>
             rw [hda] at hden
-            obtain ⟨hty_a, hrel⟩ := Term.denoteTyped_denoteTerm_agree hEnv t .bool ht ares hda
+            obtain ⟨hty_a, hrel⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t .bool ht ares hda
             obtain ⟨aty, ah, af⟩ := ares
             cases hty_a
             simp only [Option.bind_some, Option.some.injEq] at hden
@@ -1269,8 +1271,8 @@ theorem Term.denoteTyped_denoteTerm_agree
             | none =>
               rw [denoteTerm_and, denoteTerms_cons, hd1, denoteTerms_cons, hd2] at hden; simp at hden
             | some r2 =>
-              obtain ⟨hty1, hrel1⟩ := Term.denoteTyped_denoteTerm_agree hEnv t1 .bool h1 r1 hd1
-              obtain ⟨hty2, hrel2⟩ := Term.denoteTyped_denoteTerm_agree hEnv t2 .bool h2 r2 hd2
+              obtain ⟨hty1, hrel1⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t1 .bool h1 r1 hd1
+              obtain ⟨hty2, hrel2⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t2 .bool h2 r2 hd2
               obtain ⟨aty1, ah1, af1⟩ := r1
               obtain ⟨aty2, ah2, af2⟩ := r2
               cases hty1; cases hty2
@@ -1311,8 +1313,8 @@ theorem Term.denoteTyped_denoteTerm_agree
             | none =>
               rw [denoteTerm_or, denoteTerms_cons, hd1, denoteTerms_cons, hd2] at hden; simp at hden
             | some r2 =>
-              obtain ⟨hty1, hrel1⟩ := Term.denoteTyped_denoteTerm_agree hEnv t1 .bool h1 r1 hd1
-              obtain ⟨hty2, hrel2⟩ := Term.denoteTyped_denoteTerm_agree hEnv t2 .bool h2 r2 hd2
+              obtain ⟨hty1, hrel1⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t1 .bool h1 r1 hd1
+              obtain ⟨hty2, hrel2⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t2 .bool h2 r2 hd2
               obtain ⟨aty1, ah1, af1⟩ := r1
               obtain ⟨aty2, ah2, af2⟩ := r2
               cases hty1; cases hty2
@@ -1353,9 +1355,9 @@ theorem Term.denoteTyped_denoteTerm_agree
             | none => simp [denoteTerm, denoteTerms_cons, hd1, hd2] at hden
             | some r2 =>
               obtain ⟨hty1, hrel1⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t1 (Term.typeCheck_eq_inv htc).1 (Term.typeCheck_eq_inv htc).2.1 r1 hd1
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t1 (Term.typeCheck_eq_inv htc).1 (Term.typeCheck_eq_inv htc).2.1 r1 hd1
               obtain ⟨hty2, hrel2⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t2 (Term.typeCheck_eq_inv htc).1 (Term.typeCheck_eq_inv htc).2.2.1 r2 hd2
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t2 (Term.typeCheck_eq_inv htc).1 (Term.typeCheck_eq_inv htc).2.2.1 r2 hd2
               obtain ⟨aty1, ah1, af1⟩ := r1
               obtain ⟨aty2, ah2, af2⟩ := r2
               cases hty1; cases hty2
@@ -1387,7 +1389,7 @@ theorem Term.denoteTyped_denoteTerm_agree
           cases hdc : denoteTerm ctx c with
           | none => simp [denoteTerm, hdc] at hden
           | some rc =>
-            obtain ⟨htyc, hrelc⟩ := Term.denoteTyped_denoteTerm_agree hEnv c .bool hc rc hdc
+            obtain ⟨htyc, hrelc⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes c .bool hc rc hdc
             obtain ⟨cty, chp, cfp⟩ := rc
             cases htyc
             cases hdt : denoteTerm ctx t with
@@ -1396,8 +1398,8 @@ theorem Term.denoteTyped_denoteTerm_agree
               cases hde : denoteTerm ctx e with
               | none => simp [denoteTerm, hdc, hdt, hde] at hden
               | some re =>
-                obtain ⟨htyt, hrelt⟩ := Term.denoteTyped_denoteTerm_agree hEnv t τ ht rt hdt
-                obtain ⟨htye, hrele⟩ := Term.denoteTyped_denoteTerm_agree hEnv e τ he re hde
+                obtain ⟨htyt, hrelt⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t τ ht rt hdt
+                obtain ⟨htye, hrele⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes e τ he re hde
                 obtain ⟨tty, thp, tfp⟩ := rt
                 obtain ⟨ety, ehp, efp⟩ := re
                 cases htyt; cases htye
@@ -1435,8 +1437,8 @@ theorem Term.denoteTyped_denoteTerm_agree
               rw [denoteTerm_implies, denoteTerms_cons, hd1, denoteTerms_cons, hd2] at hden
               simp at hden
             | some r2 =>
-              obtain ⟨hty1, hrel1⟩ := Term.denoteTyped_denoteTerm_agree hEnv t1 .bool h1 r1 hd1
-              obtain ⟨hty2, hrel2⟩ := Term.denoteTyped_denoteTerm_agree hEnv t2 .bool h2 r2 hd2
+              obtain ⟨hty1, hrel1⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t1 .bool h1 r1 hd1
+              obtain ⟨hty2, hrel2⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t2 .bool h2 r2 hd2
               obtain ⟨aty1, ah1, af1⟩ := r1
               obtain ⟨aty2, ah2, af2⟩ := r2
               cases hty1; cases hty2
@@ -1483,7 +1485,7 @@ theorem Term.denoteTyped_denoteTerm_agree
           | none => simp [denoteTerm, hdt] at hden
           | some rt =>
             obtain ⟨htyt, hrelt⟩ :=
-              Term.denoteTyped_denoteTerm_agree hEnv t .int (Term.typeCheck_intUn_inv htc).1 rt hdt
+              Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t .int (Term.typeCheck_intUn_inv htc).1 rt hdt
             obtain ⟨tty, thp, tfp⟩ := rt
             cases htyt
             dsimp only at hrelt
@@ -1508,9 +1510,9 @@ theorem Term.denoteTyped_denoteTerm_agree
               rw [denoteTerm_add, denoteTerms_cons, hd1, denoteTerms_cons, hd2] at hden; simp at hden
             | some r2 =>
               obtain ⟨hty1, hrel1⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t1 .int (Term.typeCheck_intBin_inv htc (.inl rfl)).1 r1 hd1
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t1 .int (Term.typeCheck_intBin_inv htc (.inl rfl)).1 r1 hd1
               obtain ⟨hty2, hrel2⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t2 .int (Term.typeCheck_intBin_inv htc (.inl rfl)).2.1 r2 hd2
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t2 .int (Term.typeCheck_intBin_inv htc (.inl rfl)).2.1 r2 hd2
               obtain ⟨aty1, ah1, af1⟩ := r1
               obtain ⟨aty2, ah2, af2⟩ := r2
               cases hty1; cases hty2
@@ -1542,9 +1544,9 @@ theorem Term.denoteTyped_denoteTerm_agree
               rw [denoteTerm_sub, denoteTerms_cons, hd1, denoteTerms_cons, hd2] at hden; simp at hden
             | some r2 =>
               obtain ⟨hty1, hrel1⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t1 .int (Term.typeCheck_intBin_inv htc (.inr (.inl rfl))).1 r1 hd1
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t1 .int (Term.typeCheck_intBin_inv htc (.inr (.inl rfl))).1 r1 hd1
               obtain ⟨hty2, hrel2⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t2 .int (Term.typeCheck_intBin_inv htc (.inr (.inl rfl))).2.1 r2 hd2
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t2 .int (Term.typeCheck_intBin_inv htc (.inr (.inl rfl))).2.1 r2 hd2
               obtain ⟨aty1, ah1, af1⟩ := r1
               obtain ⟨aty2, ah2, af2⟩ := r2
               cases hty1; cases hty2
@@ -1576,9 +1578,9 @@ theorem Term.denoteTyped_denoteTerm_agree
               rw [denoteTerm_mul, denoteTerms_cons, hd1, denoteTerms_cons, hd2] at hden; simp at hden
             | some r2 =>
               obtain ⟨hty1, hrel1⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t1 .int (Term.typeCheck_intBin_inv htc (.inr (.inr (.inl rfl)))).1 r1 hd1
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t1 .int (Term.typeCheck_intBin_inv htc (.inr (.inr (.inl rfl)))).1 r1 hd1
               obtain ⟨hty2, hrel2⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t2 .int (Term.typeCheck_intBin_inv htc (.inr (.inr (.inl rfl)))).2.1 r2 hd2
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t2 .int (Term.typeCheck_intBin_inv htc (.inr (.inr (.inl rfl)))).2.1 r2 hd2
               obtain ⟨aty1, ah1, af1⟩ := r1
               obtain ⟨aty2, ah2, af2⟩ := r2
               cases hty1; cases hty2
@@ -1606,7 +1608,7 @@ theorem Term.denoteTyped_denoteTerm_agree
           | none => simp only [denoteTerm, hd1, bind, Option.bind, reduceCtorEq] at hden
           | some r1 =>
             obtain ⟨hty1, hrel1⟩ :=
-              Term.denoteTyped_denoteTerm_agree hEnv t1 .int (Term.typeCheck_intBin_inv htc (.inr (.inr (.inr (.inl rfl))))).1 r1 hd1
+              Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t1 .int (Term.typeCheck_intBin_inv htc (.inr (.inr (.inr (.inl rfl))))).1 r1 hd1
             obtain ⟨aty1, ah1, af1⟩ := r1
             cases hty1
             dsimp only at hrel1
@@ -1614,7 +1616,7 @@ theorem Term.denoteTyped_denoteTerm_agree
             | none => simp only [denoteTerm, hd1, hd2, bind, Option.bind, reduceCtorEq] at hden
             | some r2 =>
               obtain ⟨hty2, hrel2⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t2 .int (Term.typeCheck_intBin_inv htc (.inr (.inr (.inr (.inl rfl))))).2.1 r2 hd2
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t2 .int (Term.typeCheck_intBin_inv htc (.inr (.inr (.inr (.inl rfl))))).2.1 r2 hd2
               obtain ⟨aty2, ah2, af2⟩ := r2
               cases hty2
               dsimp only at hrel2
@@ -1640,7 +1642,7 @@ theorem Term.denoteTyped_denoteTerm_agree
           | none => simp only [denoteTerm, hd1, bind, Option.bind, reduceCtorEq] at hden
           | some r1 =>
             obtain ⟨hty1, hrel1⟩ :=
-              Term.denoteTyped_denoteTerm_agree hEnv t1 .int (Term.typeCheck_intBin_inv htc (.inr (.inr (.inr (.inr rfl))))).1 r1 hd1
+              Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t1 .int (Term.typeCheck_intBin_inv htc (.inr (.inr (.inr (.inr rfl))))).1 r1 hd1
             obtain ⟨aty1, ah1, af1⟩ := r1
             cases hty1
             dsimp only at hrel1
@@ -1648,7 +1650,7 @@ theorem Term.denoteTyped_denoteTerm_agree
             | none => simp only [denoteTerm, hd1, hd2, bind, Option.bind, reduceCtorEq] at hden
             | some r2 =>
               obtain ⟨hty2, hrel2⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t2 .int (Term.typeCheck_intBin_inv htc (.inr (.inr (.inr (.inr rfl))))).2.1 r2 hd2
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t2 .int (Term.typeCheck_intBin_inv htc (.inr (.inr (.inr (.inr rfl))))).2.1 r2 hd2
               obtain ⟨aty2, ah2, af2⟩ := r2
               cases hty2
               dsimp only at hrel2
@@ -1678,9 +1680,9 @@ theorem Term.denoteTyped_denoteTerm_agree
               rw [denoteTerm_le, denoteTerms_cons, hd1, denoteTerms_cons, hd2] at hden; simp at hden
             | some r2 =>
               obtain ⟨hty1, hrel1⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t1 .int (Term.typeCheck_intCmp_inv htc (.inl rfl)).1 r1 hd1
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t1 .int (Term.typeCheck_intCmp_inv htc (.inl rfl)).1 r1 hd1
               obtain ⟨hty2, hrel2⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t2 .int (Term.typeCheck_intCmp_inv htc (.inl rfl)).2.1 r2 hd2
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t2 .int (Term.typeCheck_intCmp_inv htc (.inl rfl)).2.1 r2 hd2
               obtain ⟨aty1, ah1, af1⟩ := r1
               obtain ⟨aty2, ah2, af2⟩ := r2
               cases hty1; cases hty2
@@ -1717,9 +1719,9 @@ theorem Term.denoteTyped_denoteTerm_agree
               rw [denoteTerm_lt, denoteTerms_cons, hd1, denoteTerms_cons, hd2] at hden; simp at hden
             | some r2 =>
               obtain ⟨hty1, hrel1⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t1 .int (Term.typeCheck_intCmp_inv htc (.inr (.inl rfl))).1 r1 hd1
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t1 .int (Term.typeCheck_intCmp_inv htc (.inr (.inl rfl))).1 r1 hd1
               obtain ⟨hty2, hrel2⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t2 .int (Term.typeCheck_intCmp_inv htc (.inr (.inl rfl))).2.1 r2 hd2
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t2 .int (Term.typeCheck_intCmp_inv htc (.inr (.inl rfl))).2.1 r2 hd2
               obtain ⟨aty1, ah1, af1⟩ := r1
               obtain ⟨aty2, ah2, af2⟩ := r2
               cases hty1; cases hty2
@@ -1756,9 +1758,9 @@ theorem Term.denoteTyped_denoteTerm_agree
               rw [denoteTerm_ge, denoteTerms_cons, hd1, denoteTerms_cons, hd2] at hden; simp at hden
             | some r2 =>
               obtain ⟨hty1, hrel1⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t1 .int (Term.typeCheck_intCmp_inv htc (.inr (.inr (.inl rfl)))).1 r1 hd1
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t1 .int (Term.typeCheck_intCmp_inv htc (.inr (.inr (.inl rfl)))).1 r1 hd1
               obtain ⟨hty2, hrel2⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t2 .int (Term.typeCheck_intCmp_inv htc (.inr (.inr (.inl rfl)))).2.1 r2 hd2
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t2 .int (Term.typeCheck_intCmp_inv htc (.inr (.inr (.inl rfl)))).2.1 r2 hd2
               obtain ⟨aty1, ah1, af1⟩ := r1
               obtain ⟨aty2, ah2, af2⟩ := r2
               cases hty1; cases hty2
@@ -1795,9 +1797,9 @@ theorem Term.denoteTyped_denoteTerm_agree
               rw [denoteTerm_gt, denoteTerms_cons, hd1, denoteTerms_cons, hd2] at hden; simp at hden
             | some r2 =>
               obtain ⟨hty1, hrel1⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t1 .int (Term.typeCheck_intCmp_inv htc (.inr (.inr (.inr rfl)))).1 r1 hd1
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t1 .int (Term.typeCheck_intCmp_inv htc (.inr (.inr (.inr rfl)))).1 r1 hd1
               obtain ⟨hty2, hrel2⟩ :=
-                Term.denoteTyped_denoteTerm_agree hEnv t2 .int (Term.typeCheck_intCmp_inv htc (.inr (.inr (.inr rfl)))).2.1 r2 hd2
+                Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t2 .int (Term.typeCheck_intCmp_inv htc (.inr (.inr (.inr rfl)))).2.1 r2 hd2
               obtain ⟨aty1, ah1, af1⟩ := r1
               obtain ⟨aty2, ah2, af2⟩ := r2
               cases hty1; cases hty2
@@ -1831,7 +1833,7 @@ theorem Term.denoteTyped_denoteTerm_agree
           cases hdx : denoteTerm ctx xt with
           | none => simp [denoteTerm, hdx] at hden
           | some xres =>
-            obtain ⟨hty_x, hrel_x⟩ := Term.denoteTyped_denoteTerm_agree hEnv xt
+            obtain ⟨hty_x, hrel_x⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes xt
               (.constr "Array" [(Term.typeCheck_select_inv htc).1, (Term.typeCheck_select_inv htc).2.1])
               (Term.typeCheck_select_inv htc).2.2.1 xres hdx
             obtain ⟨xty, xh, xf⟩ := xres
@@ -1840,7 +1842,7 @@ theorem Term.denoteTyped_denoteTerm_agree
             cases hdi : denoteTerm ctx it with
             | none => simp [denoteTerm, hdx, hdi] at hden
             | some ires =>
-              obtain ⟨hty_i, hrel_i⟩ := Term.denoteTyped_denoteTerm_agree hEnv it
+              obtain ⟨hty_i, hrel_i⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes it
                 (Term.typeCheck_select_inv htc).1 (Term.typeCheck_select_inv htc).2.2.2.1 ires hdi
               obtain ⟨ity, ih, iff'⟩ := ires
               cases hty_i
@@ -1864,7 +1866,7 @@ theorem Term.denoteTyped_denoteTerm_agree
           cases hdx : denoteTerm ctx xt with
           | none => simp [denoteTerm, hdx] at hden
           | some xres =>
-            obtain ⟨hty_x, hrel_x⟩ := Term.denoteTyped_denoteTerm_agree hEnv xt
+            obtain ⟨hty_x, hrel_x⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes xt
               (.constr "Array" [(Term.typeCheck_store_inv htc).1, (Term.typeCheck_store_inv htc).2.1])
               (Term.typeCheck_store_inv htc).2.2.1 xres hdx
             obtain ⟨xty, xh, xf⟩ := xres
@@ -1873,7 +1875,7 @@ theorem Term.denoteTyped_denoteTerm_agree
             cases hdi : denoteTerm ctx it with
             | none => simp [denoteTerm, hdx, hdi] at hden
             | some ires =>
-              obtain ⟨hty_i, hrel_i⟩ := Term.denoteTyped_denoteTerm_agree hEnv it
+              obtain ⟨hty_i, hrel_i⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes it
                 (Term.typeCheck_store_inv htc).1 (Term.typeCheck_store_inv htc).2.2.2.1 ires hdi
               obtain ⟨ity, ih, iff'⟩ := ires
               cases hty_i
@@ -1881,7 +1883,7 @@ theorem Term.denoteTyped_denoteTerm_agree
               cases hde : denoteTerm ctx et with
               | none => simp [denoteTerm, hdx, hdi, hde] at hden
               | some eres =>
-                obtain ⟨hty_e, hrel_e⟩ := Term.denoteTyped_denoteTerm_agree hEnv et
+                obtain ⟨hty_e, hrel_e⟩ := Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes et
                   (Term.typeCheck_store_inv htc).2.1 (Term.typeCheck_store_inv htc).2.2.2.2.1 eres hde
                 obtain ⟨ety, eh, ef⟩ := eres
                 cases hty_e
@@ -1911,8 +1913,34 @@ theorem Term.denoteTyped_denoteTerm_agree
         | [_, _], htc => simp only [Term.typeCheck, reduceCtorEq] at htc
         | _ :: _ :: _ :: _ :: _, htc => simp only [Term.typeCheck, reduceCtorEq] at htc
     | option_get => simp only [Term.typeCheck, reduceCtorEq] at htc
-    -- The partial semantics does not denote a datatype operator.
-    | datatype_op d s => simp [denoteTerm] at hden
+    -- This bridge covers the legacy typed fragment without datatype declarations.
+    | datatype_op d s =>
+      have hc (ty : TermType) : constructorFields tyctx.dts s ty = none := by
+        rw [hNoDatatypes]
+        cases ty <;> rfl
+      have hs (ty : TermType) : selectorSort tyctx.dts s ty = none := by
+        rw [hNoDatatypes]
+        cases ty <;> rfl
+      cases d with
+      | constructor => simp [Term.typeCheck, hc] at htc
+      | tester =>
+        cases args with
+        | nil => simp [Term.typeCheck] at htc
+        | cons t ts =>
+          cases ts with
+          | nil =>
+            simp only [Term.typeCheck] at htc
+            cases ht : Term.typeCheck tyctx t <;> simp [ht, hc, bind, Except.bind] at htc
+          | cons _ _ => simp [Term.typeCheck] at htc
+      | selector =>
+        cases args with
+        | nil => simp [Term.typeCheck] at htc
+        | cons t ts =>
+          cases ts with
+          | nil =>
+            simp only [Term.typeCheck] at htc
+            cases ht : Term.typeCheck tyctx t <;> simp [ht, hs, bind, Except.bind] at htc
+          | cons _ _ => simp [Term.typeCheck] at htc
   | quant k vs tr body =>
     -- `res.res tdi = buildForall/buildExists ctx vs hTys tFt tdi` (nested per-binder `∀/∃`); the typed
     -- side is a single `∀/∃ ext : VarEnv σ SmtArrayTheory` (`Term.denoteTyped_{forall,exists}_eq_true`).
@@ -1941,7 +1969,7 @@ theorem Term.denoteTyped_denoteTerm_agree
               exact buildForall_agree ufInterp body hbody vs env tdi hEnv hTys tFt
                 (fun env' tdi' hEnv' => by
                   obtain ⟨hty', hrel'⟩ :=
-                    Term.denoteTyped_denoteTerm_agree hEnv' body .bool hbody ⟨.prim .bool, rbh, tFt⟩ hdb
+                    Term.denoteTyped_denoteTerm_agree (tyctx := { tyctx with Γ := vs.reverse ++ tyctx.Γ }) hEnv' hNoDatatypes body .bool hbody ⟨.prim .bool, rbh, tFt⟩ hdb
                   exact ValEquiv_bool_elim (HEq.refl _) hrel')
             | int => simp [hdb] at hden
             | string => simp [hdb] at hden
@@ -1972,7 +2000,7 @@ theorem Term.denoteTyped_denoteTerm_agree
               exact buildExists_agree ufInterp body hbody vs env tdi hEnv hTys tFt
                 (fun env' tdi' hEnv' => by
                   obtain ⟨hty', hrel'⟩ :=
-                    Term.denoteTyped_denoteTerm_agree hEnv' body .bool hbody ⟨.prim .bool, rbh, tFt⟩ hdb
+                    Term.denoteTyped_denoteTerm_agree (tyctx := { tyctx with Γ := vs.reverse ++ tyctx.Γ }) hEnv' hNoDatatypes body .bool hbody ⟨.prim .bool, rbh, tFt⟩ hdb
                   exact ValEquiv_bool_elim (HEq.refl _) hrel')
             | int => simp [hdb] at hden
             | string => simp [hdb] at hden
@@ -1989,7 +2017,7 @@ theorem Term.denoteTyped_denoteTerm_agree
 theorem Term.denoteTypedArgs_denoteTerms_agree
     {ctx : Context} {ufInterp : UFInterp σ SmtArrayTheory} {env : VarEnv σ SmtArrayTheory} {tdi : TermDenoteInput ctx}
     (hEnv : EnvCorr dz mz ufInterp env tdi)
-    {tyctx : TypedContext}
+    {tyctx : TypedContext} (hNoDatatypes : tyctx.dts = [])
     (args : List Term) (argTys : List TermType)
     (htc : Term.typeCheckArgs tyctx args argTys = true)
     (ress : List (TermDenoteResult ctx))
@@ -2029,8 +2057,8 @@ theorem Term.denoteTypedArgs_denoteTerms_agree
           rw [denoteTerms_cons, hdt, hdts] at hden
           simp only [Option.bind_some, Option.some.injEq] at hden
           subst hden
-          exact ⟨Term.denoteTyped_denoteTerm_agree hEnv t ty hhd r hdt,
-                 Term.denoteTypedArgs_denoteTerms_agree hEnv ts tys hrest rs hdts⟩
+          exact ⟨Term.denoteTyped_denoteTerm_agree hEnv hNoDatatypes t ty hhd r hdt,
+                 Term.denoteTypedArgs_denoteTerms_agree hEnv hNoDatatypes ts tys hrest rs hdts⟩
 end
 
 end Strata.SMT.DenoteTyped
