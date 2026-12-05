@@ -115,16 +115,20 @@ noncomputable def denoteVCs : List VC → Option Prop
 noncomputable def Correct (program : StrataDDM.Program) (options : Options) : Prop :=
   ((genVCs program options).bind denoteVCs).getD False
 
-private unsafe def genDirectVCsUnsafe (goal : MVarId) : MetaM MVarId := do
-  let ty ← goal.getType
-  let some (program, options) := ty.app2? ``Correct | throwError "Expected DirectVerifier.Correct"
-  let goal ← Meta.unfoldTarget goal ``Correct
+private unsafe def generatedVCs (program options : Expr) : MetaM (List VC × Expr × Expr) := do
   let expression := mkApp2 (.const ``genVCs []) program options
   let vcsType := mkApp (.const ``Option [0]) (mkApp (.const ``List [0]) (.const ``VC []))
   let some vcs ← Meta.evalExpr (Option (List VC)) vcsType expression |
     throwError "Failed to generate verification conditions"
   let equality := mkApp3 (.const ``Eq [1]) vcsType expression (toExpr (some vcs))
   let proof ← Strata.Meta.nativeDecide equality
+  return (vcs, toExpr vcs, proof)
+
+private unsafe def genDirectVCsUnsafe (goal : MVarId) : MetaM MVarId := do
+  let ty ← goal.getType
+  let some (program, options) := ty.app2? ``Correct | throwError "Expected DirectVerifier.Correct"
+  let goal ← Meta.unfoldTarget goal ``Correct
+  let (vcs, _, proof) ← generatedVCs program options
   let rewritten ← goal.rewrite (← goal.getType) proof
   let goal ← goal.replaceTargetEq rewritten.eNew rewritten.eqProof
   logInfo m!"Generated {vcs.length} verification conditions: {repr (vcs.map VC.label)}"
