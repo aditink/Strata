@@ -34,6 +34,7 @@ structure Options where
   procedure : String
   obligation : String
   useArrayTheory : Bool := true
+  vcgen : Core.VCGenMode := .wp
   /-- Execute these procedures and the available bodies they reach, retaining abstract contracts. -/
   bodyProcedures : List String := []
   deriving Repr, Inhabited, DecidableEq
@@ -48,34 +49,38 @@ structure VC where
 
 deriving instance ToExpr for VC
 
-private def prunePreludeAxioms (E : Core.Env)
+private def prunePreludeAxioms (program : Core.Program)
     (ob : Imperative.ProofObligation Core.Expression) :
     Imperative.ProofObligation Core.Expression := Id.run do
   -- Dropping assumptions strengthens assert obligations. Covers must retain them.
   if ob.property == .cover then return ob
   let ob := Core.pruneUnusedDefinitions ob
-  let axiomNames := E.program.decls.filterMap fun decl =>
+  let axiomNames := program.decls.filterMap fun decl =>
     match decl with | .ax a _ => some a.name | _ => none
   let seeds := (ob.obligation.getOps.flatMap Core.seedNames) ++
     (Core.seedExprs ob.assumptions (Std.HashSet.ofList axiomNames)).toList.flatMap
       (fun e => e.getOps.flatMap Core.seedNames)
-  let cache := Core.IrrelevantAxioms.Cache.build E.program
-  let labels := Core.IrrelevantAxioms.getIrrelevantAxioms E.program cache seeds
+  let cache := Core.IrrelevantAxioms.Cache.build program
+  let labels := Core.IrrelevantAxioms.getIrrelevantAxioms program cache seeds
   return { ob with assumptions := Core.removeLabeled ob.assumptions labels }
 
 def encodeVC (E : Core.Env) (ob : Imperative.ProofObligation Core.Expression)
     (options : Options) : Option VC := do
-  let ob := prunePreludeAxioms E ob
   let smtCtx := { Core.SMT.Context.default with
     datatypes := .ofFactory E.datatypes, useArrayTheory := options.useArrayTheory }
   let encState : Core.SMTEncodeState := .init { ctx := smtCtx }
   let (encoded, _) ← (Core.encodeObligationToSMT E.factory encState ob).toOption
   let dts ← encoded.ctx.denotedDatatypes
+  -- A true assertion needs neither assumptions nor their function context.
+  if ob.property != .cover && encoded.goal == .prim (.bool true) then
+    return ⟨ob.label, {}, [], [], encoded.goal⟩
   let defs := encoded.varDefs.map fun d =>
     Strata.SMT.Factory.eq (.app (.uf ⟨d.name, [], d.ty⟩) [] d.ty) d.body
   return ⟨ob.label, SanitizedContext.ofEncoded encoded, dts, defs ++ encoded.assumptions, encoded.goal⟩
 
 def genVCs (program : StrataDDM.Program) (options : Options) : Option (List VC) := do
+  -- The passive VC modes do not yet have soundness proofs.
+  if options.vcgen == .uwp || options.vcgen == .usp then none
   let (coreProgram, errors) := Strata.TransM.run default (Strata.translateProgram program)
   if !errors.isEmpty || (coreProgram.findProcByString? options.procedure).isNone then none
   if options.bodyProcedures.any (fun name => (coreProgram.findProcByString? name).isNone) then none
@@ -94,10 +99,11 @@ def genVCs (program : StrataDDM.Program) (options : Options) : Option (List VC) 
   let verifyOptions := { Core.VerifyOptions.default with
     verbose := .quiet
     useArrayTheory := options.useArrayTheory
+    vcgen := options.vcgen
     proceduresToVerify := some [options.procedure] }
   let core ← (Core.genVCsWithError coreProgram verifyOptions).toOption
   if !core.any (fun (_, ob) => ob.label == options.obligation) then none
-  core.mapM fun (E, ob) => encodeVC E ob options
+  core.mapM fun (E, ob) => encodeVC E (prunePreludeAxioms coreProgram ob) options
 
 noncomputable def denoteVCs : List VC → Option Prop
   | [] => some True
