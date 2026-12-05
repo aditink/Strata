@@ -7,6 +7,8 @@ module
 
 public import Strata.MetaVerifier
 public import Strata.Languages.Core.DDMTransform.Translate
+import Strata.Languages.Core.Verifier
+import Strata.Transform.IrrelevantAxioms
 public meta import Lean.Meta.Tactic.Util
 public meta import Lean.Meta.Tactic.Unfold
 public meta import Lean.Meta.Tactic.Rewrite
@@ -44,8 +46,24 @@ structure VC where
 
 deriving instance ToExpr for VC
 
+private def prunePreludeAxioms (E : Core.Env)
+    (ob : Imperative.ProofObligation Core.Expression) :
+    Imperative.ProofObligation Core.Expression := Id.run do
+  -- Dropping assumptions strengthens assert obligations. Covers must retain them.
+  if ob.property == .cover then return ob
+  let ob := Core.pruneUnusedDefinitions ob
+  let axiomNames := E.program.decls.filterMap fun decl =>
+    match decl with | .ax a _ => some a.name | _ => none
+  let seeds := (ob.obligation.getOps.flatMap Core.seedNames) ++
+    (Core.seedExprs ob.assumptions (Std.HashSet.ofList axiomNames)).toList.flatMap
+      (fun e => e.getOps.flatMap Core.seedNames)
+  let cache := Core.IrrelevantAxioms.Cache.build E.program
+  let labels := Core.IrrelevantAxioms.getIrrelevantAxioms E.program cache seeds
+  return { ob with assumptions := Core.removeLabeled ob.assumptions labels }
+
 def encodeVC (E : Core.Env) (ob : Imperative.ProofObligation Core.Expression)
     (options : Options) : Option VC := do
+  let ob := prunePreludeAxioms E ob
   let smtCtx := { Core.SMT.Context.default with
     datatypes := .ofFactory E.datatypes, useArrayTheory := options.useArrayTheory }
   let encState : Core.SMTEncodeState := .init { ctx := smtCtx }

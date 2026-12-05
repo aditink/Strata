@@ -86,25 +86,18 @@ abbrev coreVCs := List (Env × Imperative.ProofObligation Expression)
 
 /-- Generate the verification conditions of `program`, or the message of the
     step that failed: phase validation, a pipeline phase (named in the
-    message), symbolic evaluation, or obligation extraction. -/
+    message), environment construction, or obligation extraction. -/
 def genVCsWithError (program : Program) (options : VerifyOptions := .default) :
     Except String coreVCs := do
-  -- Preserve the call-free Boole path. For targeted Core verification,
-  -- inline non-recursive bodies and reject any remaining calls before the
-  -- standard pipeline can replace them with contracts.
-  let (phases, initialFacts) : List PipelinePhase × ProgramFactSet := match options.proceduresToVerify with
-    | none =>
-      ([typeCheckPipelinePhase options, termCheckPipelinePhase,
-        precondElimPipelinePhase, seqTotalizePipelinePhase,
-        insertLoopInvariantAssertsPipelinePhase, loopElimPipelinePhase]
-        ++ preSymbolicEvalPipelinePhases, factSet![.noCFGBodies, .noCalls])
+  -- Keep targeted calls concrete before the standard pipeline's contract elimination.
+  let prepass := match options.proceduresToVerify with
+    | none => [ProgramFact.assertPhase .noCFGBodies, ProgramFact.assertPhase .noCalls]
     | some roots =>
-      ([typeCheckPipelinePhase options, filterProceduresPipelinePhase roots,
-        ProgramFact.assertPhase .noCFGBodies, procedureInliningPipelinePhase,
-        filterProceduresPipelinePhase roots, ProgramFact.assertPhase .noCalls]
-        ++ (transformPipelinePhases options).drop 1 ++ preSymbolicEvalPipelinePhases,
-        ProgramFactSet.empty)
-  let _ ← (ValidatedPipeline.ofListFrom initialFacts phases).mapError
+      [typeCheckPipelinePhase options, filterProceduresPipelinePhase roots,
+       ProgramFact.assertPhase .noCFGBodies, procedureInliningPipelinePhase,
+       filterProceduresPipelinePhase roots, ProgramFact.assertPhase .noCalls]
+  let phases := prepass ++ Core.corePipelinePhases options
+  let _ ← (ValidatedPipeline.ofListFrom ProgramFactSet.empty phases).mapError
             (s!"invalid phase pipeline: {·}")
   -- The factory is seeded with Core.Factory so monomorphizeFunctions can look
   -- up built-in polymorphic functions.
@@ -116,33 +109,11 @@ def genVCsWithError (program : Program) (options : VerifyOptions := .default) :
       match result with
       | .ok q' => .ok (q', newState)
       | .error e => .error s!"phase '{pp.phase.name}' failed: {e}"
-  -- symbolicEval (toCoreProofObligationProgram) runs separately so we can keep
-  -- monoProgram for buildEnv, which needs the pre-symbolic-evaluation program.
-  let (oblProgram, _stats) ← (Core.toCoreProofObligationProgram options monoProgram).mapError
-    (s!"symbolic evaluation failed: {·}")
-  -- As in the verification pipeline, variables named like a function are renamed apart before
-  -- obligation extraction, which reads both under one namespace (`varsNotFunctions`).
-  let (separated, _) :=
-    Transform.runWith oblProgram (fun q => do
-      let (_, q') ← separateVarNamesPipelinePhase.transform q; return q') monoState
-  let oblProgram ← separated.mapError (s!"phase 'separateVarNames' failed: {·}")
-  let obligations ← (Core.ObligationExtraction.extractObligations oblProgram).mapError
+  let obligations ← (Core.obligationsOf monoProgram monoState.factory).mapError
     (s!"obligation extraction failed: {·}")
-  let E ← match Core.buildEnv options monoProgram monoState.factory with
-    | .ok (initE, _) =>
-      match Program.eval initE with
-      | .ok (pEs, _) =>
-        match pEs.head? with
-        | some E => .ok E
-        | none =>
-          if options.proceduresToVerify.isSome then .error "program evaluation returned no environment"
-          else .ok initE
-      | .error e =>
-        if options.proceduresToVerify.isSome then .error s!"program evaluation failed: {e}"
-        else .ok initE
-    | .error e =>
-      if options.proceduresToVerify.isSome then .error s!"environment construction failed: {e}"
-      else .ok (Env.init (empty_factory := true))
+  let (E, _) ← (Core.buildEnv options monoProgram monoState.factory
+    (registerCustomFunctions := true)).mapError
+    (s!"environment construction failed: {·}")
   return obligations.toList.map (fun ob => (E, ob))
 
 /-- Generate the verification conditions of `program`, or `none` if a step

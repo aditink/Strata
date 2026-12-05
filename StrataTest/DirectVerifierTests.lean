@@ -39,3 +39,19 @@ procedure property__recursive() {
 example : (Strata.DirectVerifier.genVCs directRecursiveProgram
     { procedure := "property__recursive", obligation := "recursive" }).isNone = true := by
   native_decide
+
+def directBranchProgram := #strata
+program Core;
+procedure choose(x : int, out r : int) {
+  if (int.gt(x, 0)) { r := 1; } else { r := 0; }
+};
+procedure property__branch(x : int) {
+  var result : int;
+  call choose(x, out result);
+  assert [branch]: int.le(0, result);
+};
+#end
+
+example : (Strata.DirectVerifier.genVCs directBranchProgram
+    { procedure := "property__branch", obligation := "branch" }).isSome = true := by
+  native_decide
