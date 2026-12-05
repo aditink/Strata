@@ -59,6 +59,14 @@ def SanitizedContext.ofCore (ctx : Core.SMT.Context) : SanitizedContext :=
   { sorts := ctx.sorts.toArray, ufs := ctx.ufs.toArray, ifs := ctx.ifs.toArray,
     axms := ctx.axms.toArray, tySubst := ctx.tySubst }
 
+/-- The encoder stores program variables separately from the function context. -/
+def SanitizedContext.ofEncoded (encoded : Core.EncodeResult) : SanitizedContext :=
+  let ctx := encoded.varDecls.foldl
+    (fun ctx d => ctx.addUF { id := d.name, args := [], out := d.ty }) encoded.ctx
+  let ctx := encoded.varDefs.foldl
+    (fun ctx d => ctx.addUF { id := d.name, args := [], out := d.ty }) ctx
+  ofCore ctx
+
 def SanitizedContext.toCore (ctx : SanitizedContext) : Core.SMT.Context :=
   -- Build each OrderedKeyedSet with `ofArrayUnchecked`, not `ofArray`, so that
   -- `toList` of each field is exactly the stored array. Later kernel reduction
@@ -185,8 +193,8 @@ datatype has no denotation; `createGoal` refuses such conditions before this
 matters. Passing the datatypes through, as the plain list `denoteQuery` accepts,
 is what lifts that refusal.
 -/
-private def sanitizeSMTContext (ctx : Core.SMT.Context) : SMT.SanitizedContext :=
-  SMT.SanitizedContext.ofCore ctx
+private def sanitizeSMTContext (encoded : Core.EncodeResult) : SMT.SanitizedContext :=
+  SMT.SanitizedContext.ofEncoded encoded
 
 def Core.ProofObligation.toSMTObligation (E : Core.Env) (ob : Imperative.ProofObligation Core.Expression)
   (options : MetaVerifier.Options := {}) :
@@ -199,11 +207,11 @@ def Core.ProofObligation.toSMTObligation (E : Core.Env) (ob : Imperative.ProofOb
     let maybeTerms := Core.encodeObligationToSMT E.factory encState ob
     match maybeTerms with
     | .error _ => none
-    | .ok ({ assumptions := ts, varDefs, goal := t, ctx, .. }, _) =>
+    | .ok (encoded, _) =>
       -- For denotational semantics, variable definitions are equivalent to equalities
-      let defAssumptions := varDefs.map fun d =>
+      let defAssumptions := encoded.varDefs.map fun d =>
         Strata.SMT.Factory.eq (.app (.uf ⟨d.name, [], d.ty⟩) [] d.ty) d.body
-      (ob.label, sanitizeSMTContext ctx, defAssumptions ++ ts, t)
+      (ob.label, sanitizeSMTContext encoded, defAssumptions ++ encoded.assumptions, encoded.goal)
 
 /-- Conjoin the denotations of `vcs` onto `p`. -/
 noncomputable def denoteQueries.go (vcs : SMT.SMTVCs) (p : Prop) : Option Prop := do

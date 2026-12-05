@@ -71,7 +71,7 @@ def encodeVC (E : Core.Env) (ob : Imperative.ProofObligation Core.Expression)
   let dts ← encoded.ctx.denotedDatatypes
   let defs := encoded.varDefs.map fun d =>
     Strata.SMT.Factory.eq (.app (.uf ⟨d.name, [], d.ty⟩) [] d.ty) d.body
-  return ⟨ob.label, SanitizedContext.ofCore encoded.ctx, dts, defs ++ encoded.assumptions, encoded.goal⟩
+  return ⟨ob.label, SanitizedContext.ofEncoded encoded, dts, defs ++ encoded.assumptions, encoded.goal⟩
 
 def genVCs (program : StrataDDM.Program) (options : Options) : Option (List VC) := do
   let (coreProgram, errors) := Strata.TransM.run default (Strata.translateProgram program)

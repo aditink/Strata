@@ -55,3 +55,24 @@ procedure property__branch(x : int) {
 example : (Strata.DirectVerifier.genVCs directBranchProgram
     { procedure := "property__branch", obligation := "branch" }).isSome = true := by
   native_decide
+
+def directIdentityProgram := #strata
+program Core;
+procedure identity(x : int, out r : int) { r := x; };
+procedure property__identity(x : int) {
+  var result : int;
+  call identity(x, out result);
+  assert [identity]: result == x;
+};
+#end
+
+example : Strata.DirectVerifier.Correct directIdentityProgram
+    { procedure := "property__identity", obligation := "identity" } := by
+  gen_direct_vcs
+  run_tac
+    Lean.Elab.Tactic.liftMetaTactic1 fun goal => do
+      let target ← Lean.Meta.withTransparency .all <|
+        Lean.Meta.reduce (← goal.getType) (skipTypes := false)
+      goal.change target
+  repeat' constructor
+  all_goals intros <;> simp_all
