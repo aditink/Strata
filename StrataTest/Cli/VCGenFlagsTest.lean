@@ -555,4 +555,66 @@ info: [--path-cap applies only to a pipeline that runs symbolic evaluation: it b
 #guard_msgs in
 #eval do IO.println (← issuesOf [("vcgen", "uwp")])
 
+
+/-! `--cel-mode gating` is accepted under symbolic execution, which has a counterexample back-link
+(`symExecCexLink`), and refused under the passive generators, which have none; `--cel-mode
+advisory` and `off` are accepted. -/
+
+/-- info: [] -/
+#guard_msgs in
+#eval do IO.println (← issuesOf [("vcgen", "symexec"), ("cel-mode", "gating")])
+
+/-- info: [] -/
+#guard_msgs in
+#eval do IO.println (← issuesOf [("vcgen", "symexec"), ("cel-mode", "advisory")])
+
+/--
+info: [--cel-mode gating cannot be used with --vcgen usp or uwp: gating reports a failure only for a counterexample lifted back to the source program, and passive VC generation has no proved counterexample back-link, so every result would be reported unknown. Use --cel-mode advisory or off with these VC generators, or --cel-mode gating with --vcgen symbolic, symexec or wp.]
+-/
+#guard_msgs in
+#eval do IO.println (← issuesOf [("vcgen", "usp"), ("cel-mode", "gating")])
+
+/--
+info: [--cel-mode gating cannot be used with --vcgen usp or uwp: gating reports a failure only for a counterexample lifted back to the source program, and passive VC generation has no proved counterexample back-link, so every result would be reported unknown. Use --cel-mode advisory or off with these VC generators, or --cel-mode gating with --vcgen symbolic, symexec or wp.]
+-/
+#guard_msgs in
+#eval do IO.println (← issuesOf [("vcgen", "uwp"), ("cel-mode", "gating")])
+
+/-- info: []
+[] -/
+#guard_msgs in
+#eval do
+  IO.println (← issuesOf [("vcgen", "usp"), ("cel-mode", "advisory")])
+  IO.println (← issuesOf [("vcgen", "uwp"), ("cel-mode", "off")])
+
+
+/-- The CEL mode (`effectiveCELMode`) of the options `flags` parse to. -/
+private def celModeOf (flags : List (String × String))
+    (base : Core.VerifyOptions := Core.VerifyOptions.quiet) : IO String := do
+  let pflags := flags.foldl (fun acc (k, v) => ParsedFlags.insert acc k (some v)) {}
+  return toString (repr (← parseVerifyOptions pflags base).effectiveCELMode)
+
+-- A run writing SARIF lifts only on request: without `--cel-mode` it is `off`
+-- (`Core.CELMode.sarifDefault`), with it the mode given; without SARIF the default holds.
+-- A mode the base options name is kept, and a base writing SARIF lifts only on request too.
+/--
+info: Core.CELMode.off
+Core.CELMode.off
+Core.CELMode.advisory
+Core.CELMode.gating
+Core.CELMode.advisory
+Core.CELMode.gating
+Core.CELMode.off
+-/
+#guard_msgs in
+#eval do
+  IO.println (← celModeOf [("sarif", "")])
+  IO.println (← celModeOf [("output-format", "sarif")])
+  IO.println (← celModeOf [("sarif", ""), ("cel-mode", "advisory")])
+  IO.println (← celModeOf [("sarif", ""), ("cel-mode", "gating")])
+  IO.println (← celModeOf [])
+  IO.println (← celModeOf [("sarif", "")]
+    { Core.VerifyOptions.quiet with celMode := some .gating })
+  IO.println (← celModeOf [] { Core.VerifyOptions.quiet with outputSarif := true })
+
 end

@@ -6,6 +6,7 @@
 module
 
 public import Strata.Languages.Core.PathExplorer
+public import Strata.DL.Imperative.PassiveVCGen
 
 /-! # The path tree as an obligation program
 
@@ -33,16 +34,25 @@ def defStmts (d : Def) : List Statement :=
     reads only inputs, havocs and older definitions, and the path condition defines nothing, so
     each declaration comes after the symbols it reads and before every entry that reads its
     symbol. -/
-def newEntries (pc : List (String × Expression.Expr)) (k : Nat) (defs : List Def)
+def newEntries (pc : List PCEntry) (k : Nat) (defs : List Def)
     (kd : Nat) : List Statement :=
   (defs.take (defs.length - kd)).reverse.flatMap defStmts ++
-    (pc.take (pc.length - k)).reverse.map fun (l, e) => Statement.assume l e #[]
+    (pc.take (pc.length - k)).reverse.map fun (l, e, md) => Statement.assume l e md
+
+/-- The metadata of the check of obligation `o`: `o.md`, plus an entry per variable whose value at
+    the check is a symbol (`Obl.varsAt`), naming that symbol (`PassiveVCGen.varAtPrefix`), so
+    that a counterexample is read in the program's variables (`LExprModel.atCheck`). The
+    entries say how to read a counterexample: where checks are compared across the explorer, they
+    are dropped (`Core.MetaData.withoutVarsAt`, `Core.symExecUpstream`). -/
+def checkMd (o : Obl) : MetaData Expression :=
+  o.varsAt.foldl (init := o.md) fun md (x, s) =>
+    md.pushElem (.label s!"{Imperative.PassiveVCGen.varAtPrefix}{x.name}") (.msg s.name)
 
 /-- The `assert`/`cover` checking an obligation's condition. -/
 def checkStmt (o : Obl) : Statement :=
   match o.kind with
-  | .assert => Statement.assert o.label o.cond o.md
-  | .cover => Statement.cover o.label o.cond o.md
+  | .assert => Statement.assert o.label o.cond (checkMd o)
+  | .cover => Statement.cover o.label o.cond (checkMd o)
 
 /-- The statements of node `i` and its subtree, given that the oldest `k` entries of its path
     condition and the oldest `kd` of its definitions are already written on the way to it: each

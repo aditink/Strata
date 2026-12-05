@@ -302,11 +302,7 @@ cfg entry {
 
 /--
 info:
-Obligation: insertLoopInvAssert_entry_invariant_loop_0_0
-Property: assert
-Result: ✅ pass
-
-Obligation: insertLoopInvAssert_arbitrary_iter_maintain_invariant_loop_0_0
+Obligation: insertLoopInvAssert_invariant_loop_0_0
 Property: assert
 Result: ✅ pass
 
@@ -909,11 +905,8 @@ cfg entry {
 #end
 
 /--
-info: Obligation: insertLoopInvAssert_entry_invariant_loop_0_0
-Property: assert
-Result: ✅ pass
-
-Obligation: insertLoopInvAssert_arbitrary_iter_maintain_invariant_loop_0_0
+info:
+Obligation: insertLoopInvAssert_invariant_loop_0_0
 Property: assert
 Result: ✅ pass
 
@@ -1384,7 +1377,7 @@ one it validates, and the phases that declare prefixes are the ones listed. -/
 #eval
   let obligationWith (l : String) : Imperative.ProofObligation _root_.Core.Expression :=
     { label := "t", property := .assert,
-      assumptions := [[.assumption l (Lambda.LExpr.boolConst default true)]],
+      assumptions := [[.assumption l (Lambda.LExpr.boolConst default true) #[]]],
       obligation := Lambda.LExpr.boolConst default true, metadata := {} }
   let validates (ph : _root_.Core.PipelinePhase) (l : String) : Bool :=
     match ph.phase.getValidation (obligationWith l) with
@@ -1548,8 +1541,9 @@ eq: can be true and is reachable from declaration entry
 
 The passive VC phase records, at each check, the incarnation each variable is at
 (`PassiveVCGen.varAtPrefix`), and a counterexample gives each variable the value of
-that incarnation: the variables' values at the failing check, not the incarnations.
-Here, at `r_small`, after the loop ran `n` times. -/
+that incarnation: the variables' values at the failing check. The model's other
+incarnations (values a variable held earlier, such as `r@5`) follow under their own
+names. Here, at `r_small`, after the loop ran `n` times. -/
 
 def namedCex :=
 #strata
@@ -1565,8 +1559,8 @@ cfg entry {
 #end
 
 /--
-info: r_small: fail (n, 3) (r, 3) (s, 0) 
-r_small: fail (n, 3) (r, 3) (s, 0)
+info: r_small: fail (n, 3) (r, 3) (s, 0) (r@5, 0) 
+r_small: fail (n, 3) (r, 3) (s, 0) (r@5, 0)
 -/
 #guard_msgs in
 #eval show IO Unit from do
@@ -1577,8 +1571,9 @@ r_small: fail (n, 3) (r, 3) (s, 0)
         {Std.format v.lexprModel}"
 
 -- A partial counterexample's missing variables are named as its model is: by the program's
--- variable whose incarnation at the check is missing (`x@3` is `x`'s; `z` is no variable's).
-/-- info: [x] -/
+-- variable whose incarnation at the check is missing (`x@3` is `x`'s), then the missing names
+-- that are no variable's incarnation at the check, as they are (`z`).
+/-- info: [x, z] -/
 #guard_msgs in
 #eval
   let pfx := Imperative.PassiveVCGen.varAtPrefix
@@ -1687,9 +1682,11 @@ cfg entry {
 private def sourceOf (r : Core.VCResult) : String :=
   (_root_.Core.PassiveVC.sourceProcOf r.obligation.metadata).getD "?"
 
+-- A reported line is named by the written check, which records no source procedure, so
+-- `sourceOf` reads `?`; one `post` fails and the other is not confirmed.
 /--
-info: [(Q, fail), (P, other)]
-[(Q, fail), (P, other)]
+info: [(?, fail), (?, other)]
+[(?, fail), (?, other)]
 -/
 #guard_msgs in
 #eval show IO Unit from do
@@ -1770,7 +1767,8 @@ reached: always true if reached
 `tp` fails on every run, after the loop has run `n == 3` times and made `t == 6`. The
 cut leaves `t` unconstrained after the loop, so the solver's model may give it any
 value; the replay that confirms the failure runs the loop, and the counterexample
-shows its values at the check. -/
+shows its values at the check, then the earlier incarnations it gives (`r@4`, `t@5`, the
+values before the loop). -/
 
 def runValues :=
 #strata
@@ -1786,8 +1784,8 @@ cfg entry {
 #end
 
 /--
-info: tp: fail (n, 3) (r, 3) (t, 6) 
-tp: fail (n, 3) (r, 3) (t, 6)
+info: tp: fail (n, 3) (r, 3) (t, 6) (r@4, 0) (t@5, 0) 
+tp: fail (n, 3) (r, 3) (t, 6) (r@4, 0) (t@5, 0)
 -/
 #guard_msgs in
 #eval show IO Unit from do
@@ -1801,8 +1799,8 @@ tp: fail (n, 3) (r, 3) (t, 6)
 whose reading of the counterexample the replay's refined model is read with again. -/
 
 /--
-info: tp: fail (n, 3) (r, 3) (t, 6) 
-tp: fail (n, 3) (r, 3) (t, 6)
+info: tp: fail (n, 3) (r, 3) (t, 6) (r@4, 0) (t@5, 0) 
+tp: fail (n, 3) (r, 3) (t, 6) (r@4, 0) (t@5, 0)
 -/
 #guard_msgs in
 #eval show IO Unit from do
@@ -2274,9 +2272,9 @@ procedure P(out y : int) { y := 3; assert [bad]: (y == 4); };
 
 `P` calls itself with `0`, outside its precondition `n == 1`. In that call the loop
 does not run, so `a` (`k >= 1`) fails there; in `P`'s own run, with `n == 1`, it holds.
-A run that passes a failed precondition of a callee is not one `a`'s verdict is about,
-so replay stops at it, and `a` (resting on the cut, which has no invariant) is
-`unknown`, not a failure. With an invariant that keeps `k == j`, `a` passes. -/
+A run that breaks a callee's precondition stops at the call: the call assumes the
+precondition after checking it. The only path to `a` goes through that call (`n == 1`), so
+`a` passes. With an invariant that keeps `k == j`, `a` passes too. -/
 
 def nestedActivation :=
 #strata
@@ -2292,8 +2290,10 @@ cfg entry {
 };
 #end
 
-/-- info: [(a, other)]
-[(a, other)] -/
+/--
+info: [(a, pass)]
+[(a, pass)]
+-/
 #guard_msgs in
 #eval show IO Unit from do
   for m in [Core.VCGenMode.usp, .uwp] do
@@ -2371,7 +2371,11 @@ fails only in that call. Here the interpreter emits no assertion of the precondi
 it is free in `freeRequiresActivation`, and in `undecidedRequiresActivation` it does
 not evaluate for `n == 0` (a quantifier the bounded evaluator does not decide). Replay
 assumes every precondition, free ones included, at a callee's entry, and an assumption
-that is false or does not evaluate stops the run, so `a` is `unknown` in both. -/
+that is false or does not evaluate stops the run. Call elimination assumes the precondition
+at the call too, the free one in `freeRequiresActivation` with no assertion and the non-free one
+in `undecidedRequiresActivation` after its assertion, so the path through the call is closed
+and `a` passes in both. In `freeRequiresActivation` the pass is vacuous: it rests on the free
+precondition, which nothing checks, and no run that keeps it reaches `a`. -/
 
 def freeRequiresActivation :=
 #strata
@@ -2402,10 +2406,12 @@ cfg entry {
 };
 #end
 
-/-- info: [(a, other)]
-[(a, other)]
-[(a, other)]
-[(a, other)] -/
+/--
+info: [(a, pass)]
+[(a, pass)]
+[(a, pass)]
+[(a, pass)]
+-/
 #guard_msgs in
 #eval show IO Unit from do
   for prog in [freeRequiresActivation, undecidedRequiresActivation] do
@@ -2438,8 +2444,12 @@ cfg entry {
 };
 #end
 
-/-- info: [(P, other), (Q, fail)]
-[(P, other), (Q, fail)] -/
+-- A reported line is named by the written check, which records no source procedure, so
+-- `sourceOf` reads `?`; one `post` fails and the other is not confirmed.
+/--
+info: [(?, fail), (?, other)]
+[(?, fail), (?, other)]
+-/
 #guard_msgs in
 #eval show IO Unit from do
   let p := (TransM.run Inhabited.default (translateProgram calleeSameLabel.program)).fst
@@ -2465,7 +2475,7 @@ Every run of `P` calls `f(0)`, outside `f`'s precondition `x > 0`. Call eliminat
 turns the precondition into an assertion of `P`, `$__callElimAssert_f_pre_…`, which rests
 on the cut of the loop. Replay finds the call it comes from, and the run's call of `f`
 fails the precondition, so the assertion fails. `p_post` comes after the failed check,
-and stays `unknown`. -/
+which the call then assumes, so it passes. -/
 
 def preAfterLoop :=
 #strata
@@ -2482,8 +2492,8 @@ cfg entry {
 #end
 
 /--
-info: [(f_pre, fail), (p_post, other)]
-[(f_pre, fail), (p_post, other)]
+info: [(f_pre, fail), (p_post, pass)]
+[(f_pre, fail), (p_post, pass)]
 -/
 #guard_msgs in
 #eval show IO Unit from do

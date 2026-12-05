@@ -101,6 +101,16 @@ instance : Coe String CoreIdent where
 
 def CoreIdent.toPretty (x : CoreIdent) : String := x.name
 
+/-- The source variable and the index of a versioned name `x@k`, as SSA (`WP.ssaLoopFree`) and
+    symbolic evaluation (`Env.genVar'`) generate them; none for a name without an `@k`
+    suffix. -/
+@[expose] def CoreIdent.splitVersion? (v : CoreIdent) : Option (String × Nat) :=
+  let parts := v.name.splitOn "@"
+  match parts.getLast? with
+  | some k => if parts.length ≥ 2 && k.isNat then
+      some ("@".intercalate parts.dropLast, k.toNat!) else none
+  | none => none
+
 /-- String used to prefix identifiers representing pre-state inout parameters. -/
 @[expose]
 def CoreIdent.oldStr : String := "old "
@@ -184,7 +194,8 @@ scoped syntax ident : lidentmono
 /-- Elaborator for Core identifiers -/
 meta def elabCoreIdent : Syntax → MetaM Expr
   | `(lidentmono| $s:ident) => do
-    let s := toString s.getId
+    -- Unescaped, so that `«Set#diff»` writes the name `Set#diff`, which no program can write.
+    let s := s.getId.toString (escape := false)
     return mkApp3 (mkConst ``Lambda.Identifier.mk) (mkConst ``Unit) (mkStrLit s) (mkConst ``Unit.unit)
   | _ => throwUnsupportedSyntax
 

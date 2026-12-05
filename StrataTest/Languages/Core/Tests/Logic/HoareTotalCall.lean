@@ -170,17 +170,6 @@ private theorem upLoopBody_yInt {f : Core.Expression.Factory} :
     exact upStmt_yInt h1 (.inr (List.cons.inj hl).1) hy
 end
 
-/-- A pair in the zip of a list with itself has equal components. -/
-private theorem eq_of_mem_zip_self {ks : List Core.Expression.Ident}
-    {a b : Core.Expression.Ident} (h : (a, b) ∈ ks.zip ks) : a = b := by
-  induction ks with
-  | nil => simp at h
-  | cons k ks ih =>
-    simp only [List.zip_cons_cons, List.mem_cons, Prod.mk.injEq] at h
-    rcases h with ⟨rfl, rfl⟩ | h
-    · rfl
-    · exact ih h
-
 /-- `y := 0` leaves `y` holding an integer, and runs only from a store where `y` is bound. -/
 private theorem yInt_of_set0 {f : Core.Expression.Factory} {σ σ' : Core.CoreStore}
     {md : Imperative.MetaData Core.Expression} {evs : List (Event Core.Expression)}
@@ -247,7 +236,7 @@ private theorem up_body_frame :
   show Imperative.invStoresExcept σe σx (ListMap.keys upProc.header.outputs)
   rw [up_outKeys]
   intro vs hdisj k1 k2 hmem
-  obtain rfl := eq_of_mem_zip_self hmem
+  obtain rfl := zip_self_eq hmem
   have hne : k1 ∉ [yId] := hdisj (List.of_mem_zip hmem).1
   show σe k1 = σx k1
   by_cases hs : (σe k1).isSome
@@ -547,7 +536,10 @@ theorem countUp_call_total :
     upCall .empty CallPre CallPost
     (Core.Logic.Hoare.Procedure.contractTriple_of_contractTripleTotal
       countUp_meets_contract_total)
-    ⟨_, up_callee⟩ up_body_frame up_body_outputs ?_
+    ⟨_, up_callee⟩
+    (fun q hq =>
+      Core.Logic.Hoare.Procedure.bodyFrameFrom_of_bodyFrame testParams (up_body_frame q hq))
+    up_body_outputs ?_
     (fun _ _ _ _ _ _ _ =>
       _root_.Core.Specification.axiomsBeforeProcedureDecl_of_noAxioms (by native_decide) _)
     ?_ ?_ ?_ ?_
@@ -644,7 +636,7 @@ theorem countUpAbs_call_total :
   refine Core.Logic.HoareTotal.Procedure.call_of_contract absPgmAST testParams "CountUp"
     upCall .empty CallPre CallPost
     ⟨absProc, abs_find, fun tys proc hinst => ?_⟩ ⟨_, abs_callee⟩
-    (fun proc hlk _ _ _ _ hb => by
+    (fun proc hlk _ _ _ _ _ hb => by
       obtain rfl := Option.some.inj (hlk.symm.trans abs_callee)
       cases hb)
     (fun proc hlk _ _ _ _ _ _ hb => by

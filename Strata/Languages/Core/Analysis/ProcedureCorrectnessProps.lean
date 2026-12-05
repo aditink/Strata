@@ -20,7 +20,7 @@ import all Strata.Util.ListMap
 
 ## Key results
 
-- `assertionsValid_postconditionEvents_iff` — checking a procedure's
+- `assertionsValid_postconditionAsserts_iff` — checking a procedure's
   postconditions as assertions appended to a trace means the trace is valid
   and each postcondition holds in every world satisfying its assumptions.
 - `procedureAssertsValidOnTraces_of_overapproximates` — a transformation that
@@ -35,6 +35,8 @@ import all Strata.Util.ListMap
   at an entry satisfying `AxiomsBeforeProcedureDecl`, each axiom declared before the
   procedure evaluates to `true`, and the expressions of each `distinct` declared
   before it evaluate pairwise differently.
+- `AxiomsBeforeProcedureDecl.mapFactory`: the axioms still hold when the entry's runtime
+  factory is replaced by its image under a map that preserves the semantics.
 -/
 
 public section
@@ -186,6 +188,19 @@ theorem AxiomsBeforeProcedureDecl.callee {caller callee : String} {p : Program}
     AxiomsBeforeProcedureDecl callee p ρ' :=
   (h.of_declaredBefore hbefore).of_closed htyped hfac
 
+/-- The axioms and `distinct` declarations before a procedure hold at an entry whose runtime
+    factory is replaced by its image under a map that preserves the semantics
+    (`FactoryMapPreservesSemantics`) when they hold at the entry. -/
+theorem AxiomsBeforeProcedureDecl.mapFactory {φ : Expression.Factory → Expression.Factory}
+    (hφ : FactoryMapPreservesSemantics (P := Expression) φ) {n : String} {p : Program}
+    {σ : CoreStore} {fac : Expression.Factory}
+    (h : AxiomsBeforeProcedureDecl n p ⟨σ, fac⟩) :
+    AxiomsBeforeProcedureDecl n p ⟨σ, φ fac⟩ := by
+  have he : ∀ σ e, Lambda.LExpr.denoteEval (φ fac) σ e = Lambda.LExpr.denoteEval fac σ e :=
+    fun σ e => congrFun (congrFun (hφ.eval fac) σ) e
+  unfold AxiomsBeforeProcedureDecl at h ⊢
+  simpa only [he, hφ.ttVal] using h
+
 
 /-! ## Postconditions checked on the trace
 
@@ -259,15 +274,15 @@ private theorem assertionsValidFromP_append_asserts (I : ConditionInterp Express
     exactly when the trace is, and each postcondition holds in every world that
     satisfies the trace's assumptions. With a single world, this is the clause
     of a Hoare triple: postconditions hold when the trace is reachable. -/
-theorem assertionsValid_postconditionEvents_iff (I : ConditionInterp Expression)
+theorem assertionsValid_postconditionAsserts_iff (I : ConditionInterp Expression)
     (proc : Procedure) (tr : Trace Expression) (ρ' : Imperative.Env Expression) :
-    Trace.AssertionsValid Expression I (tr ++ postconditionEvents proc ρ') ↔
+    Trace.AssertionsValid Expression I (tr ++ postconditionAsserts proc ρ') ↔
       Trace.AssertionsValid Expression I tr ∧
         ∀ world, Trace.AssumptionsHold Expression I world tr →
-          ∀ c, Event.assert c ∈ postconditionEvents proc ρ' → I.holds world c := by
-  have hps : ∀ e ∈ postconditionEvents proc ρ', ∃ c, e = Event.assert c := by
+          ∀ c, Event.assert c ∈ postconditionAsserts proc ρ' → I.holds world c := by
+  have hps : ∀ e ∈ postconditionAsserts proc ρ', ∃ c, e = Event.assert c := by
     intro e he
-    simp only [postconditionEvents, defaultAssertEvents, Imperative.Calls.defaultAssertEvents,
+    simp only [postconditionAsserts, defaultAssertEvents, Imperative.Calls.defaultAssertEvents,
       List.mem_filterMap] at he
     obtain ⟨⟨label, check⟩, _, hc⟩ := he
     by_cases hattr : check.attr = .Default
@@ -344,9 +359,9 @@ theorem procedureAssertsValidOnTraces_of_overapproximates
     · intro cfg _ hb
       rw [h_body'] at hb
       cases hb
-  have h_post : ∀ ρ, postconditionEvents proc' ρ = postconditionEvents proc ρ := by
+  have h_post : ∀ ρ, postconditionAsserts proc' ρ = postconditionAsserts proc ρ := by
     intro ρ
-    simp only [postconditionEvents, h_spec]
+    simp only [postconditionAsserts, h_spec]
   refine
     { procedureExists := ⟨proc, h_find⟩
       assertsValid := ?_

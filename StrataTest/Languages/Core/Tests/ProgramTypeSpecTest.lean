@@ -60,12 +60,12 @@ example {C C' : LContext CoreLParams} {P : Program} (md : MetaData Expression)
       (List.Rel₂.cons ⟨rfl, AliasEquiv.refl⟩ List.Rel₂.nil)
   exact .type_data C C' {} [listDt] md [listDt] hcompat hadd
 
-/-- The type constructor `$__free_nil_refl_0`, named like the opaque type that closes a
-    lemma's free type variable. -/
-private def freeTc : TypeConstructor := { name := "$__free_nil_refl_0", params := [] }
+/-- The type constructor `$__rigid_0`, named like a rigid type constant the type checker
+    generates. -/
+private def freeTc : TypeConstructor := { name := "$__rigid_0", params := [] }
 
-/-- `$__free_nil_refl_0` starts with a reserved prefix. -/
-example : isAllowedName "$__free_nil_refl_0" = false := by
+/-- `$__rigid_0` starts with a reserved prefix. -/
+example : isAllowedName "$__rigid_0" = false := by
   rw [isAllowedName_eq_toList]
   decide
 

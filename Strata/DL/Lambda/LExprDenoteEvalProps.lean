@@ -16,6 +16,8 @@ import Strata.DL.Lambda.LExprWFProps
 import Strata.DL.Lambda.LExprTProps
 import Strata.DL.Lambda.LTyProps
 import Strata.DL.Lambda.OperationalSemanticsProps
+import Strata.DL.Lambda.FactoryProps
+import Strata.Util.HListProps
 
 /-!
 ## Laws of denotational evaluation
@@ -41,7 +43,8 @@ definitions it uses.
 - `LExpr.denoteEval_of_isValue` — a well-typed value (`isValue`) denotes one semantic
   value in every store
 - `LExpr.denoteEval_ite_iff`, `LExpr.denoteEval_app_op_bool_iff`, `LExpr.denoteEval_app2_op`,
-  `LExpr.denoteEval_app2_op_int_inv`, `LExpr.denoteEval_app1_op_val` — conditionals and
+  `LExpr.denoteEval_app2_op_int_inv`, `LExpr.denoteEval_op_val`, `LExpr.denoteEval_app1_op_val`,
+  `LExpr.denoteEval_app3_op_val`, `LExpr.denoteEval_app4_op_val` — conditionals, operators and
   operator applications
 - `LExpr.denoteEval_const`, `LExpr.denoteEval_eq_true`, `LExpr.denoteEval_eq_false` —
   literals and equality
@@ -51,6 +54,10 @@ definitions it uses.
 - `LExpr.denoteEval_replaceMetadata`, `LExpr.denoteEvalResult_replaceMetadata` — evaluation
   is invariant under a full same-type metadata replacement (the basis of `Core.eraseLocs`
   value invariance)
+- `Factory.Extends`, `Interp.restrict`, `ModeledFactory.restrict`,
+  `ModeledFactory.restrictTo`, `LExpr.denoteEval_restrict`, `LExpr.denoteEval_restrictTo` — a
+  model of a factory extending `F` is a model of `F`, and restricting a runtime factory to `F`
+  keeps its evaluation
 -/
 
 namespace Lambda
@@ -266,6 +273,11 @@ theorem LExpr.mem_freeVars_annotateFvars [DecidableEq T.IDMeta]
 theorem LSort.toMonoTy_isGround (s : LSort) : s.toMonoTy.IsGround := by
   simp [LMonoTy.IsGround, LSort.toMonoTy_substTyVars]
 
+/-- A ground type has no free type variable. -/
+theorem LMonoTy.IsGround.freeVars_eq_nil {τ : LMonoTy} (h : τ.IsGround) : τ.freeVars = [] := by
+  rw [← h]
+  exact LSort.toMonoTy_freeVars _
+
 /-- A ground type denotes the same sort under every type-variable valuation. -/
 theorem LMonoTy.IsGround.substTyVars_eq {τ : LMonoTy} (h : τ.IsGround) (ρ ρ' : TyVarVal) :
     τ.substTyVars ρ = τ.substTyVars ρ' := by
@@ -457,6 +469,13 @@ private theorem ValStore.fvarVal_heq {tc : TyConstrInterp} [TyConstrInterp.AllIn
   simp only [ValStore.fvarVal, hx, Option.bind_some]
   simp only [SemValue.read, and_self, ↓reduceDIte, Option.getD_some]
   exact cast_heq _ _
+
+omit [DecidableEq T.IDMeta] in
+/-- Reading a stored value at its own sort and interpretation returns it. -/
+theorem ValStore.fvarVal_of_eq {tc : TyConstrInterp} [TyConstrInterp.AllInhabited tc]
+    {σ : ValStore T} {x : Identifier T.IDMeta} {s : LSort} {v : SortDenote tc s}
+    (hx : σ x = some ⟨tc, s, v⟩) : σ.fvarVal tc x s = v :=
+  eq_of_heq (ValStore.fvarVal_heq hx rfl)
 
 /-- A free variable evaluates to its stored value. -/
 theorem LExpr.denoteEval_fvar {M : ModeledFactory T} {σ : ValStore T}
@@ -1718,6 +1737,20 @@ theorem LExpr.denoteEval_eq_ofInt_iff {M : ModeledFactory T} {σ : ValStore T}
           M.tyVarVal .nil _ .int h : Int) = i :=
   LExpr.denoteEval_eq_mk_iff (τ := .int) rfl
 
+/-- **Constant operator law.**  An operator annotated with a ground type `a` evaluates to the
+operator's interpretation at `a`'s sort. -/
+theorem LExpr.denoteEval_op_val {M : ModeledFactory T} {σ : ValStore T}
+    {m : T.Metadata} {o : Identifier T.IDMeta} {a : LMonoTy} (ha : a.IsGround) :
+    (LExpr.op m o (some a) : LExpr T.mono).denoteEval M σ =
+      some ⟨M.model.tcInterp, a.substTyVars M.tyVarVal,
+        M.model.opInterp o.name (a.substTyVars M.tyVarVal)⟩ := by
+  letI := M.model.allInhabited
+  have h : ((LExpr.op m o (some a) : LExpr T.mono).annotateFvars σ.ann).HasTypeA [] a := .op
+  have hd : σ.Defines M.model.tcInterp (LExpr.op m o (some a) : LExpr T.mono) := fun y hy => by
+    simp [getVars_eq_freeVars_idents, LExpr.freeVars] at hy
+  rw [LExpr.denoteEval_of_hasTypeA hd h ha]
+  rfl
+
 /-- **Binary operator law.**  An operator annotated `a → b → c`, at ground types, applied
 to arguments with values of sorts `a` and `b` evaluates to the operator's interpretation
 at the two values. -/
@@ -1807,6 +1840,168 @@ theorem LExpr.denoteEval_app1_op_val {M : ModeledFactory T} {σ : ValStore T}
     .nil _ c h' = _
   rw [denote_app .nil hop' hτx h', denote_op, hax]
 
+/-- **Ternary operator law.**  An operator annotated `a → b → c → d`, at ground types,
+applied to arguments with values of sorts `a`, `b` and `c` evaluates to the operator's
+interpretation at the three values. -/
+theorem LExpr.denoteEval_app3_op_val {M : ModeledFactory T} {σ : ValStore T}
+    {m m₁ m₂ m₃ : T.Metadata} {o : Identifier T.IDMeta} {x y z : LExpr T.mono}
+    {a b c d : LMonoTy}
+    (ha : a.IsGround) (hb : b.IsGround) (hc : c.IsGround) (hd : d.IsGround)
+    {va : SortDenote M.model.tcInterp (a.substTyVars M.tyVarVal)}
+    {vb : SortDenote M.model.tcInterp (b.substTyVars M.tyVarVal)}
+    {vc : SortDenote M.model.tcInterp (c.substTyVars M.tyVarVal)}
+    (hx : x.denoteEval M σ = some ⟨M.model.tcInterp, a.substTyVars M.tyVarVal, va⟩)
+    (hy : y.denoteEval M σ = some ⟨M.model.tcInterp, b.substTyVars M.tyVarVal, vb⟩)
+    (hz : z.denoteEval M σ = some ⟨M.model.tcInterp, c.substTyVars M.tyVarVal, vc⟩) :
+    (LExpr.app m (.app m₁ (.app m₂ (.op m₃ o
+        (some (LMonoTy.arrow a (LMonoTy.arrow b (LMonoTy.arrow c d))))) x) y) z).denoteEval
+        M σ =
+      some ⟨M.model.tcInterp, d.substTyVars M.tyVarVal,
+        (M.model.opInterp o.name
+            ((LMonoTy.arrow a (LMonoTy.arrow b (LMonoTy.arrow c d))).substTyVars M.tyVarVal)
+          : SortDenote M.model.tcInterp (a.substTyVars M.tyVarVal) →
+            SortDenote M.model.tcInterp (b.substTyVars M.tyVarVal) →
+            SortDenote M.model.tcInterp (c.substTyVars M.tyVarVal) →
+            SortDenote M.model.tcInterp (d.substTyVars M.tyVarVal)) va vb vc⟩ := by
+  letI := M.model.allInhabited
+  obtain ⟨hdx, τx, hτx, hgx, hvx⟩ := LExpr.denoteEval_eq_some_iff.mp hx
+  obtain ⟨hdy, τy, hτy, hgy, hvy⟩ := LExpr.denoteEval_eq_some_iff.mp hy
+  obtain ⟨hdz, τz, hτz, hgz, hvz⟩ := LExpr.denoteEval_eq_some_iff.mp hz
+  obtain rfl : τx = a := hgx.eq_of_substTyVars_eq ha (congrArg SemValue.sort hvx).symm
+  obtain rfl : τy = b := hgy.eq_of_substTyVars_eq hb (congrArg SemValue.sort hvy).symm
+  obtain rfl : τz = c := hgz.eq_of_substTyVars_eq hc (congrArg SemValue.sort hvz).symm
+  have hax : LExpr.denote M.model.tcInterp M.model.opInterp (σ.fvarVal M.model.tcInterp)
+      M.tyVarVal .nil (x.annotateFvars σ.ann) τx hτx = va := by
+    unfold LExpr.denoteEvalResult at hvx
+    exact (eq_of_heq (SemValue.mk.inj hvx).2.2).symm
+  have hby : LExpr.denote M.model.tcInterp M.model.opInterp (σ.fvarVal M.model.tcInterp)
+      M.tyVarVal .nil (y.annotateFvars σ.ann) τy hτy = vb := by
+    unfold LExpr.denoteEvalResult at hvy
+    exact (eq_of_heq (SemValue.mk.inj hvy).2.2).symm
+  have hcz : LExpr.denote M.model.tcInterp M.model.opInterp (σ.fvarVal M.model.tcInterp)
+      M.tyVarVal .nil (z.annotateFvars σ.ann) τz hτz = vc := by
+    unfold LExpr.denoteEvalResult at hvz
+    exact (eq_of_heq (SemValue.mk.inj hvz).2.2).symm
+  have hop' : LExpr.HasTypeA [] (LExpr.op m₃ o
+      (some (LMonoTy.arrow τx (LMonoTy.arrow τy (LMonoTy.arrow τz d)))) : LExpr T.mono)
+      (.arrow τx (.arrow τy (.arrow τz d))) := .op
+  have happ1 : LExpr.HasTypeA [] (LExpr.app m₂ (.op m₃ o
+      (some (LMonoTy.arrow τx (LMonoTy.arrow τy (LMonoTy.arrow τz d)))))
+      (x.annotateFvars σ.ann)) (.arrow τy (.arrow τz d)) := .app hop' hτx
+  have happ2 : LExpr.HasTypeA [] (LExpr.app m₁ (LExpr.app m₂ (.op m₃ o
+      (some (LMonoTy.arrow τx (LMonoTy.arrow τy (LMonoTy.arrow τz d)))))
+      (x.annotateFvars σ.ann)) (y.annotateFvars σ.ann)) (.arrow τz d) := .app happ1 hτy
+  have h' : LExpr.HasTypeA [] (LExpr.app m (LExpr.app m₁ (LExpr.app m₂ (.op m₃ o
+      (some (LMonoTy.arrow τx (LMonoTy.arrow τy (LMonoTy.arrow τz d)))))
+      (x.annotateFvars σ.ann)) (y.annotateFvars σ.ann)) (z.annotateFvars σ.ann)) d :=
+    .app happ2 hτz
+  have hdef : σ.Defines M.model.tcInterp
+      (LExpr.app m (.app m₁ (.app m₂ (.op m₃ o
+        (some (LMonoTy.arrow τx (LMonoTy.arrow τy (LMonoTy.arrow τz d))))) x) y) z) := by
+    intro w hw
+    simp only [getVars_eq_freeVars_idents, LExpr.freeVars, List.nil_append, List.map_append,
+      List.mem_append] at hw
+    rcases hw with (hw | hw) | hw
+    · exact hdx w (by rwa [getVars_eq_freeVars_idents])
+    · exact hdy w (by rwa [getVars_eq_freeVars_idents])
+    · exact hdz w (by rwa [getVars_eq_freeVars_idents])
+  rw [LExpr.denoteEval_of_hasTypeA hdef h' hd]
+  unfold LExpr.denoteEvalResult
+  refine congrArg (fun v => some (SemValue.mk M.model.tcInterp (d.substTyVars M.tyVarVal) v)) ?_
+  show LExpr.denote M.model.tcInterp M.model.opInterp (σ.fvarVal M.model.tcInterp) M.tyVarVal
+    .nil _ d h' = _
+  rw [denote_app .nil happ2 hτz h', denote_app .nil happ1 hτy happ2,
+    denote_app .nil hop' hτx happ1, denote_op, hax, hby, hcz]
+
+/-- **Quaternary operator law.**  An operator annotated `a → b → c → d → e`, at ground types,
+applied to arguments with values of sorts `a`, `b`, `c` and `d` evaluates to the operator's
+interpretation at the four values. -/
+theorem LExpr.denoteEval_app4_op_val {M : ModeledFactory T} {σ : ValStore T}
+    {m m₁ m₂ m₃ m₄ : T.Metadata} {o : Identifier T.IDMeta} {x y z w : LExpr T.mono}
+    {a b c d e : LMonoTy}
+    (ha : a.IsGround) (hb : b.IsGround) (hc : c.IsGround) (hd : d.IsGround) (he : e.IsGround)
+    {va : SortDenote M.model.tcInterp (a.substTyVars M.tyVarVal)}
+    {vb : SortDenote M.model.tcInterp (b.substTyVars M.tyVarVal)}
+    {vc : SortDenote M.model.tcInterp (c.substTyVars M.tyVarVal)}
+    {vd : SortDenote M.model.tcInterp (d.substTyVars M.tyVarVal)}
+    (hx : x.denoteEval M σ = some ⟨M.model.tcInterp, a.substTyVars M.tyVarVal, va⟩)
+    (hy : y.denoteEval M σ = some ⟨M.model.tcInterp, b.substTyVars M.tyVarVal, vb⟩)
+    (hz : z.denoteEval M σ = some ⟨M.model.tcInterp, c.substTyVars M.tyVarVal, vc⟩)
+    (hw : w.denoteEval M σ = some ⟨M.model.tcInterp, d.substTyVars M.tyVarVal, vd⟩) :
+    (LExpr.app m (.app m₁ (.app m₂ (.app m₃ (.op m₄ o
+        (some (LMonoTy.arrow a (LMonoTy.arrow b (LMonoTy.arrow c (LMonoTy.arrow d e))))))
+          x) y) z) w).denoteEval M σ =
+      some ⟨M.model.tcInterp, e.substTyVars M.tyVarVal,
+        (M.model.opInterp o.name
+            ((LMonoTy.arrow a (LMonoTy.arrow b (LMonoTy.arrow c (LMonoTy.arrow d e)))).substTyVars
+              M.tyVarVal)
+          : SortDenote M.model.tcInterp (a.substTyVars M.tyVarVal) →
+            SortDenote M.model.tcInterp (b.substTyVars M.tyVarVal) →
+            SortDenote M.model.tcInterp (c.substTyVars M.tyVarVal) →
+            SortDenote M.model.tcInterp (d.substTyVars M.tyVarVal) →
+            SortDenote M.model.tcInterp (e.substTyVars M.tyVarVal)) va vb vc vd⟩ := by
+  letI := M.model.allInhabited
+  obtain ⟨hdx, τx, hτx, hgx, hvx⟩ := LExpr.denoteEval_eq_some_iff.mp hx
+  obtain ⟨hdy, τy, hτy, hgy, hvy⟩ := LExpr.denoteEval_eq_some_iff.mp hy
+  obtain ⟨hdz, τz, hτz, hgz, hvz⟩ := LExpr.denoteEval_eq_some_iff.mp hz
+  obtain ⟨hdw, τw, hτw, hgw, hvw⟩ := LExpr.denoteEval_eq_some_iff.mp hw
+  obtain rfl : τx = a := hgx.eq_of_substTyVars_eq ha (congrArg SemValue.sort hvx).symm
+  obtain rfl : τy = b := hgy.eq_of_substTyVars_eq hb (congrArg SemValue.sort hvy).symm
+  obtain rfl : τz = c := hgz.eq_of_substTyVars_eq hc (congrArg SemValue.sort hvz).symm
+  obtain rfl : τw = d := hgw.eq_of_substTyVars_eq hd (congrArg SemValue.sort hvw).symm
+  have hax : LExpr.denote M.model.tcInterp M.model.opInterp (σ.fvarVal M.model.tcInterp)
+      M.tyVarVal .nil (x.annotateFvars σ.ann) τx hτx = va := by
+    unfold LExpr.denoteEvalResult at hvx
+    exact (eq_of_heq (SemValue.mk.inj hvx).2.2).symm
+  have hby : LExpr.denote M.model.tcInterp M.model.opInterp (σ.fvarVal M.model.tcInterp)
+      M.tyVarVal .nil (y.annotateFvars σ.ann) τy hτy = vb := by
+    unfold LExpr.denoteEvalResult at hvy
+    exact (eq_of_heq (SemValue.mk.inj hvy).2.2).symm
+  have hcz : LExpr.denote M.model.tcInterp M.model.opInterp (σ.fvarVal M.model.tcInterp)
+      M.tyVarVal .nil (z.annotateFvars σ.ann) τz hτz = vc := by
+    unfold LExpr.denoteEvalResult at hvz
+    exact (eq_of_heq (SemValue.mk.inj hvz).2.2).symm
+  have hdw' : LExpr.denote M.model.tcInterp M.model.opInterp (σ.fvarVal M.model.tcInterp)
+      M.tyVarVal .nil (w.annotateFvars σ.ann) τw hτw = vd := by
+    unfold LExpr.denoteEvalResult at hvw
+    exact (eq_of_heq (SemValue.mk.inj hvw).2.2).symm
+  have hop' : LExpr.HasTypeA [] (LExpr.op m₄ o (some (LMonoTy.arrow τx (LMonoTy.arrow τy
+      (LMonoTy.arrow τz (LMonoTy.arrow τw e))))) : LExpr T.mono)
+      (.arrow τx (.arrow τy (.arrow τz (.arrow τw e)))) := .op
+  have happ1 : LExpr.HasTypeA [] (LExpr.app m₃ (.op m₄ o (some (LMonoTy.arrow τx
+      (LMonoTy.arrow τy (LMonoTy.arrow τz (LMonoTy.arrow τw e)))))) (x.annotateFvars σ.ann))
+      (.arrow τy (.arrow τz (.arrow τw e))) := .app hop' hτx
+  have happ2 : LExpr.HasTypeA [] (LExpr.app m₂ (LExpr.app m₃ (.op m₄ o (some (LMonoTy.arrow τx
+      (LMonoTy.arrow τy (LMonoTy.arrow τz (LMonoTy.arrow τw e)))))) (x.annotateFvars σ.ann))
+      (y.annotateFvars σ.ann)) (.arrow τz (.arrow τw e)) := .app happ1 hτy
+  have happ3 : LExpr.HasTypeA [] (LExpr.app m₁ (LExpr.app m₂ (LExpr.app m₃ (.op m₄ o
+      (some (LMonoTy.arrow τx (LMonoTy.arrow τy (LMonoTy.arrow τz (LMonoTy.arrow τw e))))))
+      (x.annotateFvars σ.ann)) (y.annotateFvars σ.ann)) (z.annotateFvars σ.ann))
+      (.arrow τw e) := .app happ2 hτz
+  have h' : LExpr.HasTypeA [] (LExpr.app m (LExpr.app m₁ (LExpr.app m₂ (LExpr.app m₃ (.op m₄ o
+      (some (LMonoTy.arrow τx (LMonoTy.arrow τy (LMonoTy.arrow τz (LMonoTy.arrow τw e))))))
+      (x.annotateFvars σ.ann)) (y.annotateFvars σ.ann)) (z.annotateFvars σ.ann))
+      (w.annotateFvars σ.ann)) e := .app happ3 hτw
+  have hdef : σ.Defines M.model.tcInterp
+      (LExpr.app m (.app m₁ (.app m₂ (.app m₃ (.op m₄ o (some (LMonoTy.arrow τx
+        (LMonoTy.arrow τy (LMonoTy.arrow τz (LMonoTy.arrow τw e)))))) x) y) z) w) := by
+    intro v hv
+    simp only [getVars_eq_freeVars_idents, LExpr.freeVars, List.nil_append, List.map_append,
+      List.mem_append] at hv
+    rcases hv with ((hv | hv) | hv) | hv
+    · exact hdx v (by rwa [getVars_eq_freeVars_idents])
+    · exact hdy v (by rwa [getVars_eq_freeVars_idents])
+    · exact hdz v (by rwa [getVars_eq_freeVars_idents])
+    · exact hdw v (by rwa [getVars_eq_freeVars_idents])
+  rw [LExpr.denoteEval_of_hasTypeA hdef h' he]
+  unfold LExpr.denoteEvalResult
+  refine congrArg some (congrArg (SemValue.mk M.model.tcInterp (e.substTyVars M.tyVarVal)) ?_)
+  show LExpr.denote M.model.tcInterp M.model.opInterp (σ.fvarVal M.model.tcInterp) M.tyVarVal
+    .nil _ e h' = _
+  rw [denote_app .nil happ3 hτw h', denote_app .nil happ2 hτz happ3,
+    denote_app .nil happ1 hτy happ2, denote_app .nil hop' hτx happ1, denote_op, hax, hby, hcz,
+    hdw']
+
 /-- **Binary integer operator law.**  An operator annotated `int → int → c`, at a ground
 result type `c`, applied to two integer-valued arguments evaluates to the operator's
 interpretation at the two integers. -/
@@ -1866,6 +2061,163 @@ theorem LExpr.denoteEval_of_isValue {M : ModeledFactory T} {v : LExpr T.mono} {�
   exact LExpr.denoteEval_of_hasTypeA hd hT' hg
 
 end Compound
+
+/-! ### Restricting a model to a factory it extends
+
+A factory `F'` extends `F` (`Factory.Extends`) when it keeps every function of `F` and adds no
+constructor to a datatype of `F`.  A model of `F'` is then a model of `F` with the same
+interpretation (`Interp.restrict`), and a runtime factory over `F'` restricts to one over `F`
+that evaluates every expression as it does (`ModeledFactory.restrict`,
+`LExpr.denoteEval_restrict`): evaluation reads only the interpretation. -/
+
+section Restrict
+
+/-- The factory `F'` extends the factory `F`: every function of `F` is a function of `F'`, and
+    a constructor of `F'` whose result sort is a datatype sort of `F` is a constructor of `F`. -/
+structure Factory.Extends (F F' : @Factory T) : Prop where
+  /-- Every function of `F` is a function of `F'`. -/
+  mem : ∀ f ∈ F.toArray, f ∈ F'.toArray
+  /-- `F'` adds no constructor to a datatype of `F`. -/
+  constr : ∀ f ∈ F'.toArray, f.isConstr = true → ∀ vt : TyVarVal,
+    F.IsDatatypeSort (LMonoTy.substTyVars vt f.output) → f ∈ F.toArray
+
+/-- Every factory extends itself. -/
+theorem Factory.Extends.refl (F : @Factory T) : F.Extends F :=
+  ⟨fun _ h => h, fun _ h _ _ _ => h⟩
+
+/-- A factory that keeps the functions of `F` and adds no constructor extends `F`. -/
+theorem Factory.Extends.of_new_not_constr {F F' : @Factory T}
+    (hmem : ∀ f ∈ F.toArray, f ∈ F'.toArray)
+    (hnew : ∀ f ∈ F'.toArray, f ∉ F.toArray → f.isConstr = false) : F.Extends F' :=
+  ⟨hmem, fun f hf hc _ _ => Classical.byContradiction fun hn => by
+    simp [hnew f hf hn] at hc⟩
+
+/-- Adding a function that is not a constructor extends a factory. -/
+theorem Factory.Extends.pushIfNew {F : @Factory T} {fn : LFunc T} (h : fn.isConstr = false) :
+    F.Extends (F.pushIfNew fn) := by
+  refine .of_new_not_constr (fun f hf => ?_) (fun f hf hn => ?_)
+  · rw [Factory.toArray_pushIfNew]
+    split
+    · exact hf
+    · exact Array.mem_push_of_mem _ hf
+  · rw [Factory.toArray_pushIfNew] at hf
+    split at hf
+    · exact absurd hf hn
+    · rcases Array.mem_push.1 hf with hf | rfl
+      · exact absurd hf hn
+      · exact h
+
+/-- `Factory.Extends` is transitive. -/
+theorem Factory.Extends.trans {F F' F'' : @Factory T} (h : F.Extends F') (h' : F'.Extends F'') :
+    F.Extends F'' := by
+  refine ⟨fun f hf => h'.mem f (h.mem f hf), fun f hf hc vt hs => ?_⟩
+  obtain ⟨g, hg, hgc, vt', hvt'⟩ := hs
+  exact h.constr f (h'.constr f hf hc vt ⟨g, h.mem g hg, hgc, vt', hvt'⟩) hc vt
+    ⟨g, hg, hgc, vt', hvt'⟩
+
+/-- A function `F` finds under a name, the factory `F'` extending it finds too. -/
+theorem Factory.Extends.getElem? {F F' : @Factory T} (h : F.Extends F') {n : String}
+    {g : LFunc T} (hg : F[n]? = some g) : F'[n]? = some g := by
+  obtain ⟨hm, hn⟩ := Factory.getElem?_eq_some_iff'.1 hg
+  exact Factory.getElem?_eq_some_iff'.2 ⟨h.mem g hm, hn⟩
+
+/-- A name of `F` is a name of a factory extending it. -/
+theorem Factory.Extends.mem_name {F F' : @Factory T} (h : F.Extends F') {n : String}
+    (hn : n ∈ F) : n ∈ F' :=
+  Factory.getElem?_some_implies_mem (h.getElem? (Factory.getElem?_of_mem hn))
+
+/-- A factory extending `F` finds the function of `F` under its name. -/
+theorem Factory.Extends.getElem {F F' : @Factory T} (h : F.Extends F') {n : String}
+    (hn : n ∈ F) : F'[n]'(h.mem_name hn) = F[n]'hn := by
+  have h' := h.getElem? (Factory.getElem?_of_mem hn)
+  rw [Factory.getElem?_of_mem (h.mem_name hn)] at h'
+  exact Option.some.inj h'
+
+variable {tc : TyConstrInterp} {op : OpInterp tc}
+
+/-- An interpretation consistent with the constructors of a factory extending `F` is
+    consistent with those of `F`. -/
+theorem Factory.Extends.constrInterpConsistent {F F' : @Factory T} (h : F.Extends F')
+    (hc : ConstrInterpConsistent tc op F') : ConstrInterpConsistent tc op F where
+  constr_disjoint f1 f2 h1 h2 := hc.constr_disjoint f1 f2 (h.mem f1 h1) (h.mem f2 h2)
+  constr_injective f hf := hc.constr_injective f (h.mem f hf)
+  constr_induction P hP s v hs := by
+    refine hc.constr_induction (fun s x => F.IsDatatypeSort s → P s x) ?_ s v
+      (let ⟨g, hg, hgc, vt, hvt⟩ := hs; ⟨g, h.mem g hg, hgc, vt, hvt⟩) hs
+    intro f hf hcon vt args hargs hsF
+    refine hP f (h.constr f hf hcon vt hsF) hcon vt args (hargs.imp ?_)
+    intro s x hx hsF'
+    exact hx (let ⟨g, hg, hgc, vt, hvt⟩ := hsF'; ⟨g, h.mem g hg, hgc, vt, hvt⟩) hsF'
+
+variable [DecidableEq T.IDMeta]
+
+/-- An interpretation consistent with the bodies and evaluators of a factory extending `F` is
+    consistent with those of `F`. -/
+theorem Factory.Extends.interpConsistent {F F' : @Factory T} (h : F.Extends F')
+    (hc : Factory.InterpConsistent tc op F') : Factory.InterpConsistent tc op F := by
+  refine ⟨fun n hn body hb => ?_, fun n hn ce hce => ?_⟩
+  · have hb' := hc.1 n (h.mem_name hn) body (by rw [h.getElem hn]; exact hb)
+    rwa [h.getElem hn] at hb'
+  · have hce' := hc.2 n (h.mem_name hn) ce (by rw [h.getElem hn]; exact hce)
+    rwa [h.getElem hn] at hce'
+
+/-- An interpretation satisfying the axioms of a factory extending `F` satisfies those of
+    `F`. -/
+theorem Factory.Extends.axiomsSatisfied {F F' : @Factory T} (h : F.Extends F')
+    (hc : Factory.AxiomsSatisfied tc op F') : Factory.AxiomsSatisfied tc op F := by
+  intro n hn ax hax
+  exact hc n (h.mem_name hn) ax (by rw [h.getElem hn]; exact hax)
+
+/-- **A model of a factory extending `F` is a model of `F`**, with the same interpretation. -/
+@[expose] def Interp.restrict {F F' : @Factory T} (h : F.Extends F') (M : Interp F') :
+    Interp F where
+  tcInterp := M.tcInterp
+  opInterp := M.opInterp
+  allInhabited := M.allInhabited
+  interpConsistent := h.interpConsistent M.interpConsistent
+  axiomsSatisfied := h.axiomsSatisfied M.axiomsSatisfied
+  constrConsistent := h.constrInterpConsistent M.constrConsistent
+
+/-- The runtime factory over `F` that interprets as `M` does, for a factory `F` that `M`'s
+    factory extends. -/
+@[expose] def ModeledFactory.restrict (M : ModeledFactory T) {F : @Factory T}
+    (h : F.Extends M.factory) : ModeledFactory T where
+  factory := F
+  model := M.model.restrict h
+  tyVarVal := M.tyVarVal
+
+/-- **A restricted runtime factory evaluates every expression as the original one.** -/
+theorem LExpr.denoteEval_restrict (M : ModeledFactory T) {F : @Factory T}
+    (h : F.Extends M.factory) : LExpr.denoteEval (M.restrict h) = LExpr.denoteEval M := by
+  rfl
+
+/-- The runtime factory `M` restricted to `F` when `M`'s factory extends `F`
+    (`ModeledFactory.restrict`), and `M` itself otherwise. -/
+@[expose] noncomputable def ModeledFactory.restrictTo (F : @Factory T) (M : ModeledFactory T) :
+    ModeledFactory T :=
+  open Classical in
+  if h : F.Extends M.factory then M.restrict h else M
+
+/-- `ModeledFactory.restrictTo` restricts a runtime factory whose factory extends `F`. -/
+theorem ModeledFactory.restrictTo_of_extends {F : @Factory T} {M : ModeledFactory T}
+    (h : F.Extends M.factory) : M.restrictTo F = M.restrict h := by
+  simp [ModeledFactory.restrictTo, h]
+
+/-- `ModeledFactory.restrictTo` keeps the interpretation of type constructors. -/
+theorem ModeledFactory.restrictTo_tcInterp (F : @Factory T) (M : ModeledFactory T) :
+    (M.restrictTo F).model.tcInterp = M.model.tcInterp := by
+  by_cases h : F.Extends M.factory
+  · rw [ModeledFactory.restrictTo_of_extends h]; rfl
+  · rw [ModeledFactory.restrictTo, dite_eq_right h]
+
+/-- **A runtime factory restricted to `F` evaluates every expression as the original one.** -/
+theorem LExpr.denoteEval_restrictTo (F : @Factory T) (M : ModeledFactory T) :
+    LExpr.denoteEval (M.restrictTo F) = LExpr.denoteEval M := by
+  by_cases h : F.Extends M.factory
+  · rw [ModeledFactory.restrictTo_of_extends h]; exact LExpr.denoteEval_restrict M h
+  · rw [ModeledFactory.restrictTo, dite_eq_right h]
+
+end Restrict
 
 end -- public section
 

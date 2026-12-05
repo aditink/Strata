@@ -138,9 +138,9 @@ private theorem passiveOver_mapIdx_assert (inv : List (String × P.Expr))
 omit [HasIdent P] [HasFvar P] [HasFvars P] [HasBoolOps P] [HasInt P] [HasIntOps P] in
 /-- A list of assumptions of the invariants is passive over them. -/
 private theorem passiveOver_mapIdx_assume (inv : List (String × P.Expr))
-    (lab : Nat → String × P.Expr → String) (mdf : Nat → MetaData P) :
+    (lab : Nat → String × P.Expr → String) (mdf : Nat → String × P.Expr → MetaData P) :
     PassiveOver (InvExpr inv) (inv.mapIdx fun i a =>
-      Stmt.cmd (CmdExt.cmd (Cmd.assume (lab i a) a.2 (mdf i)))) := fun _ hs => by
+      Stmt.cmd (CmdExt.cmd (Cmd.assume (lab i a) a.2 (mdf i a)))) := fun _ hs => by
   obtain ⟨i, hi, rfl⟩ := List.mem_mapIdx.1 hs
   exact ⟨_, _, _, ⟨_, List.getElem_mem hi, rfl⟩, .inr rfl⟩
 
@@ -160,29 +160,33 @@ omit [HasIdent P] [HasFvar P] [HasFvars P] [HasBoolOps P] [HasInt P] [HasIntOps 
 /-- The assertions of the invariants before loop `n` are passive over them. -/
 private theorem entryAsserts_passive (n : String) (inv : List (String × P.Expr))
     (md : MetaData P) : PassiveOver (InvExpr inv) (entryAsserts n inv md) :=
-  passiveOver_mapIdx_assert inv (fun i a => entryAssertLabel n i a.1) md.invariantMd
+  passiveOver_mapIdx_assert inv (fun i a => entryAssertLabel n i a.1)
+    fun i => (md.invariantMd i).markGenerated generatedMark
 
-omit [HasIdent P] [HasFvar P] [HasFvars P] [HasBoolOps P] [HasInt P] [HasIntOps P] in
+omit [HasFvar P] [HasFvars P] [HasBoolOps P] [HasInt P] [HasIntOps P] in
 /-- The assumptions of the invariants before loop `n` are passive over them. -/
 private theorem entryAssumes_passive (n : String) (inv : List (String × P.Expr))
     (md : MetaData P) : PassiveOver (InvExpr inv) (entryAssumes n inv md) :=
-  passiveOver_mapIdx_assume inv (fun i a => entryAssumeLabel n i a.1) md.invariantMd
+  passiveOver_mapIdx_assume inv (fun i a => entryAssumeLabel n i a.1)
+    (fun i a => assumeMd n i a.1 md false)
 
-omit [HasIdent P] [HasFvar P] [HasFvars P] [HasBoolOps P] [HasInt P] [HasIntOps P] in
+omit [HasFvar P] [HasFvars P] [HasBoolOps P] [HasInt P] [HasIntOps P] in
 /-- The assumptions of the invariants at the start of an iteration of loop `n` are passive
     over them. -/
 private theorem midAssumes_passive (n : String) (inv : List (String × P.Expr))
     (md : MetaData P) : PassiveOver (InvExpr inv) (midAssumes n inv md) :=
-  passiveOver_mapIdx_assume inv (fun i a => midAssumeLabel n i a.1) md.invariantMd
+  passiveOver_mapIdx_assume inv (fun i a => midAssumeLabel n i a.1)
+    (fun i a => assumeMd n i a.1 md true)
 
 omit [HasIdent P] [HasFvar P] [HasFvars P] [HasBoolOps P] [HasInt P] [HasIntOps P] in
 /-- The assertions of the invariants at the end of an iteration of loop `n` are passive over
     them. -/
 private theorem maintainAsserts_passive (n : String) (inv : List (String × P.Expr))
     (md : MetaData P) : PassiveOver (InvExpr inv) (maintainAsserts n inv md) :=
-  passiveOver_mapIdx_assert inv (fun i a => maintainAssertLabel n i a.1) md.invariantMd
+  passiveOver_mapIdx_assert inv (fun i a => maintainAssertLabel n i a.1)
+    fun i => (md.invariantMd i).markGenerated generatedMark
 
-omit [HasIdent P] [HasFvar P] [HasFvars P] [HasInt P] [HasIntOps P] in
+omit [HasFvar P] [HasFvars P] [HasInt P] [HasIntOps P] in
 /-- The checks after loop `n` are passive over its invariants and the negation of its
     guard. -/
 private theorem exitAssumes_passive (n : String) (g : ExprOrNondet P)
@@ -190,7 +194,8 @@ private theorem exitAssumes_passive (n : String) (g : ExprOrNondet P)
     PassiveOver (fun e => InvExpr inv e ∨ ∃ g', g = .det g' ∧ e = HasBoolOps.not g')
       (exitAssumes n g inv md) := by
   refine PassiveOver.append ((passiveOver_mapIdx_assume inv
-    (fun i a => exitAssumeLabel n i a.1) md.invariantMd).mono fun _ h => .inl h) ?_
+    (fun i a => exitAssumeLabel n i a.1) (fun i a => assumeMd n i a.1 md true)).mono
+    fun _ h => .inl h) ?_
   cases g with
   | det g =>
     intro s hs
@@ -680,31 +685,14 @@ end DefUse
 
 /-! ## Free-variable annotations -/
 
-/-- The typing after the definitions of the statement list `ss`, as the annotation check of a
-    list threads it. -/
-def extendBlock (Γ : VarTyping P) (ss : List (Stmt P (CmdExt P))) : VarTyping P :=
-  ss.foldl (fun Γ s => Γ.extend (Stmt.typedDefinedVars s)) Γ
-
-omit [HasIdent P] [HasBoolOps P] [HasInt P] [HasIntOps P] in
-/-- The annotation check of a concatenation is that of its parts, the second checked after the
-    definitions of the first. -/
-private theorem fvarTypes_append (Γ : VarTyping P) (a b : List (Stmt P (CmdExt P))) :
-    Block.fvarTypesWellAnnotated Γ (a ++ b) ↔
-      Block.fvarTypesWellAnnotated Γ a ∧ Block.fvarTypesWellAnnotated (extendBlock Γ a) b := by
-  induction a generalizing Γ with
-  | nil => simp [Block.fvarTypesWellAnnotated, extendBlock]
-  | cons s a ih =>
-    simp only [List.cons_append, Block.fvarTypesWellAnnotated, ih, extendBlock, List.foldl_cons,
-      and_assoc]
-
 omit [HasIdent P] [HasBoolOps P] [HasInt P] [HasIntOps P] in
 /-- A list of statements defining nothing at top level leaves the typing unchanged. -/
-private theorem extendBlock_of_noDefs {Γ : VarTyping P} {a : List (Stmt P (CmdExt P))}
-    (h : ∀ s ∈ a, Stmt.typedDefinedVars s = []) : extendBlock Γ a = Γ := by
+private theorem extendTyping_of_noDefs {Γ : VarTyping P} {a : List (Stmt P (CmdExt P))}
+    (h : ∀ s ∈ a, Stmt.typedDefinedVars s = []) : Block.extendTyping Γ a = Γ := by
   induction a generalizing Γ with
   | nil => rfl
   | cons s a ih =>
-    simp only [extendBlock, List.foldl_cons, h s List.mem_cons_self]
+    simp only [Block.extendTyping, h s List.mem_cons_self]
     exact ih fun s hs => h s (List.mem_cons_of_mem _ hs)
 
 omit [HasIdent P] [HasBoolOps P] [HasInt P] [HasIntOps P] in
@@ -718,15 +706,14 @@ private theorem typedDefinedVars_names (s : Stmt P (CmdExt P)) :
 omit [HasIdent P] [HasBoolOps P] [HasInt P] [HasIntOps P] in
 /-- The typing after the definitions of a list types the variables it does not define at top
     level as before. -/
-private theorem extendBlock_of_not_mem {Γ : VarTyping P} {a : List (Stmt P (CmdExt P))}
-    {x : P.Ident} (hx : x ∉ Block.definedVars a true) : extendBlock Γ a x = Γ x := by
+private theorem extendTyping_of_not_mem {Γ : VarTyping P} {a : List (Stmt P (CmdExt P))}
+    {x : P.Ident} (hx : x ∉ Block.definedVars a true) : Block.extendTyping Γ a x = Γ x := by
   induction a generalizing Γ with
   | nil => rfl
   | cons s a ih =>
     simp only [Block.definedVars, List.mem_append, not_or] at hx
-    simp only [extendBlock, List.foldl_cons]
-    rw [show List.foldl (fun Γ s => Γ.extend (Stmt.typedDefinedVars s)) _ a = extendBlock _ a
-      from rfl, ih hx.2]
+    simp only [Block.extendTyping]
+    rw [ih hx.2]
     exact VarTyping.extend_of_not_mem fun h => hx.1 (typedDefinedVars_names s x h)
 
 omit [HasIdent P] [HasBoolOps P] [HasInt P] [HasIntOps P] in
@@ -753,13 +740,13 @@ private theorem PassiveOver.typedDefs {R : P.Expr → Prop} {ss : List (Stmt P (
 
 /-- The statements with the checks of a statement's loops inserted extend a typing as the
     statement does. -/
-private theorem StmtRel.extendBlock {E : List P.Ident} {s : Stmt P (CmdExt P)}
+private theorem StmtRel.extendTyping {E : List P.Ident} {s : Stmt P (CmdExt P)}
     {ss : List (Stmt P (CmdExt P))} (h : StmtRel E s ss) (Γ : VarTyping P) :
-    extendBlock Γ ss = Γ.extend (Stmt.typedDefinedVars s) := by
+    Block.extendTyping Γ ss = Γ.extend (Stmt.typedDefinedVars s) := by
   match h with
   | .cmd | .exit | .typeDecl | .block _ | .ite _ _ | .loopBare _ => rfl
   | .loop (g := g) (m := m) (inv := inv) (body' := body') (md := md) n _ _ =>
-    refine extendBlock_of_noDefs fun s hs => ?_
+    refine extendTyping_of_noDefs fun s hs => ?_
     simp only [Stmt.invChecked, List.mem_append, List.mem_singleton] at hs
     rcases hs with ((hs | hs) | hs) | hs
     · exact (entryAsserts_passive n inv md).typedDefs s hs
@@ -863,7 +850,7 @@ private theorem StmtRel.fvarTypesWellAnnotated [LawfulHasFvars P] {E : List P.Id
           · rw [hΓ₁ x hm]
             exact hΓE x ((List.mem_append.1 hx).resolve_left hm)) hf hwb
     have hMP : Block.fvarTypesWellAnnotated Γ' (measurePre (C := CmdExt P) n m md) ∧
-        extendBlock Γ' (measurePre (C := CmdExt P) n m md) = Γ₁ := by
+        Block.extendTyping Γ' (measurePre (C := CmdExt P) n m md) = Γ₁ := by
       cases m with
       | none => exact ⟨trivial, rfl⟩
       | some D_m =>
@@ -877,12 +864,12 @@ private theorem StmtRel.fvarTypesWellAnnotated [LawfulHasFvars P] {E : List P.Id
           simp [HasInit.init, Stmt.typedDefinedVars, HasTypedVarsImp.typedDefinedVars,
             CmdExt.typedDefinedVars, Cmd.typedDefinedVars, VarTyping.extend]
         · rfl
-    have hΓ₂ : ∀ x, D x = true → extendBlock Γ₁ body' x = Γ' x := fun x hx => by
-      rw [extendBlock_of_not_mem (hnd x hx), hΓ₁ x fun hm => hDR x hx (hresm x hm)]
+    have hΓ₂ : ∀ x, D x = true → Block.extendTyping Γ₁ body' x = Γ' x := fun x hx => by
+      rw [extendTyping_of_not_mem (hnd x hx), hΓ₁ x fun hm => hDR x hx (hresm x hm)]
     have hNB : Block.fvarTypesWellAnnotated Γ' (loopBody n m inv body' md) := by
-      simp only [loopBody, List.append_assoc, fvarTypes_append]
-      rw [extendBlock_of_noDefs (midAssumes_passive n inv md).typedDefs, hMP.2,
-        extendBlock_of_noDefs (maintainAsserts_passive n inv md).typedDefs]
+      simp only [loopBody, List.append_assoc, Block.fvarTypesWellAnnotated_append]
+      rw [extendTyping_of_noDefs (midAssumes_passive n inv md).typedDefs, hMP.2,
+        extendTyping_of_noDefs (maintainAsserts_passive n inv md).typedDefs]
       refine ⟨(midAssumes_passive n inv md).fvarTypes (hinvA Γ' fun _ _ => rfl), hMP.1, hBody,
         (maintainAsserts_passive n inv md).fvarTypes (hinvA _ hΓ₂),
         (measurePost_passive n m md).fvarTypes fun e ⟨m', hm', he⟩ => ?_⟩
@@ -893,7 +880,7 @@ private theorem StmtRel.fvarTypesWellAnnotated [LawfulHasFvars P] {E : List P.Id
         rw [hΓ₂ x (hmv x (by simpa using hxv))]
         exact hann (by simpa using hm) x ty hx
       · obtain ⟨rfl, rfl⟩ := Prod.mk.inj hx
-        rw [extendBlock_of_not_mem fun hd => hid _ (by
+        rw [extendTyping_of_not_mem fun hd => hid _ (by
             simp only [Stmt.idents, List.mem_append]
             exact .inr (Block.definedVars_subset_idents body true _ ((hb.defs.1 _).1 hd)))
           (hres n)]
@@ -905,9 +892,9 @@ private theorem StmtRel.fvarTypesWellAnnotated [LawfulHasFvars P] {E : List P.Id
         rcases List.mem_append.1 hs with hs | hs
         · exact hEE.typedDefs s hs
         · rw [List.mem_singleton.1 hs]; rfl
-    simp only [Stmt.invChecked, fvarTypes_append]
-    rw [extendBlock_of_noDefs (entryAsserts_passive n inv md).typedDefs,
-      extendBlock_of_noDefs hEE.typedDefs, extendBlock_of_noDefs hEEL]
+    simp only [Stmt.invChecked, Block.fvarTypesWellAnnotated_append]
+    rw [extendTyping_of_noDefs (entryAsserts_passive n inv md).typedDefs,
+      extendTyping_of_noDefs hEE.typedDefs, extendTyping_of_noDefs hEEL]
     refine ⟨⟨⟨(entryAsserts_passive n inv md).fvarTypes (hinvA Γ' fun _ _ => rfl),
       (entryAssumes_passive n inv md).fvarTypes (hinvA Γ' fun _ _ => rfl)⟩,
       ⟨hann hg, fun _ _ h => by simp at h, fun _ _ h => by simp at h, hNB⟩, trivial⟩, hXA⟩
@@ -927,7 +914,7 @@ theorem BlockRel.fvarTypesWellAnnotated [LawfulHasFvars P] {E : List P.Ident}
   | .nil => trivial
   | .cons (s := s) hs hr =>
     simp only [Block.defUseWellFormed, Bool.and_eq_true] at hdu
-    rw [fvarTypes_append, hs.extendBlock]
+    rw [Block.fvarTypesWellAnnotated_append, hs.extendTyping]
     have hnot : ∀ x, x ∈ (Stmt.typedDefinedVars s).map Prod.fst → ¬ Res x := fun x hx =>
       hid x (by
         simp only [Block.idents, List.mem_append]
@@ -1419,7 +1406,10 @@ over its unchanged body (`Stmt.invChecked`), numbered by the name it draws from 
 and nothing else; the generator never draws a name twice.  So a pass of
 `runStmtsRec insertInvariantAsserts` inserts the checks of some loops, numbered by names not
 drawn before (`BlockRelStep`), and the iteration `insertLoopInvariantAsserts` the checks of all
-loops of every procedure body (`insertLoopInvariantAsserts_blockRel`). -/
+loops of every procedure body (`insertLoopInvariantAsserts_blockRel`). Each holds whichever loop
+numbers `taken` the pass avoids. -/
+
+variable {taken : Std.HashSet String}
 
 /-- The snapshot variable `x` is that of a name the generator state `γ` has drawn. -/
 private def Drawn (γ : CoreGenState) (x : Expression.Ident) : Prop :=
@@ -1442,30 +1432,25 @@ private theorem GenLe.drawn {γ γ' : CoreGenState} (h : GenLe γ γ') {x : Expr
     (hx : Drawn γ x) : Drawn γ' x :=
   have ⟨n, hn, he⟩ := hx; ⟨n, h.2 _ hn, he⟩
 
-/-- Drawing a name from a well-formed generator state draws one it has not drawn before, and
-    extends it. -/
+/-- Drawing a name avoiding `taken` extends the generator state, and from a well-formed state
+    draws one it has not drawn before. -/
 private theorem gen_fresh {γ γ' : CoreGenState} {n : String}
-    (h : CoreGenState.gen ("loop" : CoreIdent) γ = (⟨n, ()⟩, γ')) :
-    GenLe γ γ' ∧ (⟨n, ()⟩ : CoreIdent) ∈ γ'.generated ∧
-      (γ.WF → (⟨n, ()⟩ : CoreIdent) ∉ γ.generated) := by
-  have hg : γ'.generated = ⟨n, ()⟩ :: γ.generated := by
-    simp only [CoreGenState.gen, Prod.mk.injEq] at h
-    rw [← h.2, ← h.1]
-  refine ⟨⟨fun hwf => CoreGenState.WFMono' hwf h, fun x hx => by rw [hg]; exact .tail _ hx⟩,
-    by rw [hg]; exact .head _, fun hwf => ?_⟩
-  have hwf' := CoreGenState.WFMono' hwf h
-  unfold CoreGenState.WF at hwf'
-  rw [hg] at hwf'
-  exact (List.nodup_cons.1 hwf'.2.2).1
+    (h : CoreGenState.genAvoiding taken ("loop" : CoreIdent) γ = (⟨n, ()⟩, γ')) :
+    GenLe γ γ' ∧ (γ.WF → (⟨n, ()⟩ : CoreIdent) ∈ γ'.generated) ∧
+      (γ.WF → (⟨n, ()⟩ : CoreIdent) ∉ γ.generated) :=
+  ⟨⟨fun hwf => (CoreGenState.genAvoiding_spec taken _ hwf h).1,
+      fun _ hx => CoreGenState.genAvoiding_generated taken _ h hx⟩,
+    fun hwf => (CoreGenState.genAvoiding_spec taken _ hwf h).2.1,
+    fun hwf => (CoreGenState.genAvoiding_spec taken _ hwf h).2.2.1⟩
 
 /-- What `insertInvariantAsserts` returns on a statement `s`: for a loop carrying invariants or
     a measure, its checked form over its unchanged body, numbered by the name it draws; nothing
     when `s` is not such a loop, the generator state unchanged. -/
 private theorem insertInvariantAsserts_post (s : Statement) (γ : CoreGenState) :
-    Transform.PostGen (· = γ) (insertInvariantAsserts s) fun o γ' => match o with
+    Transform.PostGen (· = γ) (insertInvariantAsserts taken s) fun o γ' => match o with
       | some ss => ∃ g m inv bss md n, s = .loop g m inv bss md ∧ ¬ (inv = [] ∧ m = none) ∧
           ss = Stmt.invChecked n g m inv bss md ∧
-          CoreGenState.gen ("loop" : CoreIdent) γ = (⟨n, ()⟩, γ')
+          CoreGenState.genAvoiding taken ("loop" : CoreIdent) γ = (⟨n, ()⟩, γ')
       | none => (∀ g m inv bss md, s = .loop g m inv bss md → inv = [] ∧ m = none) ∧
           γ' = γ := by
   unfold insertInvariantAsserts
@@ -1479,13 +1464,13 @@ private theorem insertInvariantAsserts_post (s : Statement) (γ : CoreGenState) 
         cases he; exact hb, h⟩
     · rename_i hb
       refine Transform.PostGen.bind (Q₁ := fun n γ' =>
-        CoreGenState.gen ("loop" : CoreIdent) γ = (⟨n, ()⟩, γ'))
+        CoreGenState.genAvoiding taken ("loop" : CoreIdent) γ = (⟨n, ()⟩, γ'))
         (fun σ a σ' hσ hr => by
           obtain ⟨rfl, rfl⟩ := Transform.ok_pair_inj (show (Except.ok _, _) = _ from hr)
           subst hσ
           rfl) fun n => ?_
       refine Transform.PostGen.bind (Q₁ := fun _ γ' =>
-          CoreGenState.gen ("loop" : CoreIdent) γ = (⟨n, ()⟩, γ'))
+          CoreGenState.genAvoiding taken ("loop" : CoreIdent) γ = (⟨n, ()⟩, γ'))
         (Transform.PostGen.modify (by intro; rfl) fun _ h => h) fun _ =>
         Transform.PostGen.pure fun _ h => ⟨g, m, inv, bss, md, n, rfl, fun ⟨h₁, h₂⟩ => hb (by
           simp [h₁, h₂]), rfl, h⟩
@@ -1516,7 +1501,7 @@ private theorem PassPost.widen {ss : List Statement} {γ₀ γ γ' γ₁ : CoreG
     checks of some of its loops, numbered by names it draws (`PassPost`). -/
 private theorem runStmtsRec_insert_aux : ∀ (fuel : Nat) (ss : List Statement) (γ : CoreGenState),
     sizeOf ss < fuel →
-    Transform.PostGen (· = γ) (Transform.runStmtsRec insertInvariantAsserts ss) fun r γ' =>
+    Transform.PostGen (· = γ) (Transform.runStmtsRec (insertInvariantAsserts taken) ss) fun r γ' =>
       GenLe γ γ' ∧ PassPost ss γ r γ'
   | 0, _, _, h => absurd h (Nat.not_lt_zero _)
   | _ + 1, [], γ, _ => by
@@ -1545,7 +1530,7 @@ private theorem runStmtsRec_insert_aux : ∀ (fuel : Nat) (ss : List Statement) 
           | some _ =>
             simp only [measureVars, List.mem_singleton] at hx
             subst hx
-            exact ⟨fun ⟨k, hk, he⟩ => hfresh hwf (measureIdent_inj _ _ he ▸ hk), n, hmem, rfl⟩
+            exact ⟨fun ⟨k, hk, he⟩ => hfresh hwf (measureIdent_inj _ _ he ▸ hk), n, hmem hwf, rfl⟩
         all_goals
           have hcl : ¬ (inv.isEmpty && m.isNone) = Bool.true := fun h => hc (by
             simpa [Bool.and_eq_true, List.isEmpty_iff, Option.isNone_iff_eq_none] using h)
@@ -1612,7 +1597,7 @@ private theorem runStmtsRec_insert_aux : ∀ (fuel : Nat) (ss : List Statement) 
 /-- One pass of `runStmtsRec insertInvariantAsserts` inserts the checks of some loops of a list,
     numbered by names it draws (`PassPost`). -/
 private theorem runStmtsRec_insert (ss : List Statement) (γ : CoreGenState) :
-    Transform.PostGen (· = γ) (Transform.runStmtsRec insertInvariantAsserts ss) fun r γ' =>
+    Transform.PostGen (· = γ) (Transform.runStmtsRec (insertInvariantAsserts taken) ss) fun r γ' =>
       GenLe γ γ' ∧ PassPost ss γ r γ' :=
   runStmtsRec_insert_aux _ ss γ (Nat.lt_succ_self _)
 
@@ -1762,7 +1747,7 @@ private theorem rel₂_declStep_iter {γ γ' : CoreGenState} (hwf : γ.WF) (hle 
     none when it reports none. -/
 private theorem runProgram_insert (p q : Program) :
     Transform.PostGen (IterInv p q)
-      (Transform.runProgram insertInvariantAsserts q (cfgCmd := some fun _ => pure none))
+      (Transform.runProgram (insertInvariantAsserts taken) q (cfgCmd := some fun _ => pure none))
       fun r γ' => IterInv p r.2 γ' ∧ (r.1 = Bool.true → numChecked r.2 < numChecked q) ∧
         (r.1 = Bool.false → numChecked r.2 = 0) := by
   refine Transform.PostGen.of_forall fun γ ⟨hwf, hrel⟩ => ?_
@@ -1810,7 +1795,7 @@ private theorem declBodyRel_blockRel {D : Expression.Ident → Prop} {p p' : Pro
     bound the Core pass iterates to, no loop carrying invariants or a measure is left. -/
 theorem insertLoopInvariantAsserts_blockRel {p p' : Program} {c : Bool}
     {σ σ' : Transform.CoreTransformState} (hwf : σ.genState.WF)
-    (h : insertLoopInvariantAsserts p σ = (.ok (c, p'), σ')) :
+    (h : insertLoopInvariantAsserts p taken σ = (.ok (c, p'), σ')) :
     List.Rel₂ (fun d d' => match d with
       | .proc proc md => match proc.body with
         | .structured ss o =>
@@ -1842,7 +1827,7 @@ theorem insertLoopInvariantAsserts_blockRel {p p' : Program} {c : Bool}
     `p'`, a body `ss'` that is `ss` with the checks of its loops inserted. -/
 theorem insertLoopInvariantAsserts_body_blockRel {p p' : Program} {c : Bool}
     {σ σ' : Transform.CoreTransformState} (hwf : σ.genState.WF)
-    (h : insertLoopInvariantAsserts p σ = (.ok (c, p'), σ'))
+    (h : insertLoopInvariantAsserts p taken σ = (.ok (c, p'), σ'))
     {i : Nat} {proc : Procedure} {md : MetaData Expression} {ss : Statements}
     (hproc : p.decls[i]? = some (.proc proc md)) (hbody : proc.body = .structured ss opq) :
     ∃ ss', p'.decls[i]? = some (.proc { proc with body := .structured ss' opq } md) ∧

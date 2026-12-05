@@ -176,14 +176,29 @@ def cortexInterpretBinaryCommand : Command where
     let ionBytes ← (← IO.getStdin).readBinToEnd
     runInterpret ionBytes pflags
 
+/-- The `--heap-encoding` flag of `cortexToCore`: `mono` (the default) or `per-field`. -/
+def heapEncodingFlag : Flag :=
+  { name := "heap-encoding",
+    help := "How the heap is lowered to Core: `mono` (the default: one map of boxed values) or \
+             `per-field` (one typed map per field).",
+    takesArg := .arg "encoding" }
+
+def parseHeapRoute (pflags : ParsedFlags) : IO HeapRoute :=
+  match pflags.getString "heap-encoding" with
+  | none | some "mono" => pure .monolithic
+  | some "per-field" => pure .perField
+  | some other => exitFailure s!"unknown heap encoding '{other}': expected `mono` or `per-field`"
+
 def cortexToCoreCommand : Command where
   name := "cortexToCore"
   args := [ "file" ]
+  flags := [heapEncodingFlag]
   help := "Translate a Laurel source file to Core through the Cortex pipeline, print it and \
            type-check it. Procedure bodies are Core CFG bodies. Exit with an error on a type error."
-  callback := fun v _ => do
+  callback := fun v pflags => do
+    let route ← parseHeapRoute pflags
     let laurelProgram ← Strata.readLaurelTextFile v[0]
-    let (coreProgramOption, errors) := Cortex.translate {} laurelProgram
+    let (coreProgramOption, errors) := Cortex.translate {} laurelProgram (route := route)
     if !errors.isEmpty then
       IO.println s!"Core translation errors: {errors.map (·.message)}"
     match coreProgramOption with
@@ -193,6 +208,69 @@ def cortexToCoreCommand : Command where
       match _root_.Core.typeCheck .quiet coreProgram with
       | .ok _ => IO.println "Core type checking succeeded."
       | .error e => exitFailure s!"Core type checking failed: {e}"
+
+def cortexToCoreBinaryCommand : Command where
+  name := "cortexToCoreBinary"
+  args := []
+  flags := interpretFlags
+  help := "Translate a Laurel Ion program read from stdin to Core through the Cortex pipeline as \
+           the Cortex interpreter does (restricted to what the --entry procedure reaches), print it and type-check it."
+  callback := fun _ pflags => do
+    let ionBytes ← (← IO.getStdin).readBinToEnd
+    let (options, _) ← parseInterpretFlags pflags
+    let combinedProgram ← Strata.readLaurelIonProgram ionBytes
+    let combinedProgram ← match pflags.getString "entry" with
+      | none => pure combinedProgram
+      | some name =>
+        match selectLaurelEntry combinedProgram name with
+        | .ok (program, _) => pure program
+        | .error msg => exitFailure msg
+    let m ← match Cortex.laurelToCortexForRun combinedProgram options.translateOptions with
+      | .ok m => pure m
+      | .error msg => exitFailure msg
+    match toCoreProgram m with
+    | .error e => exitFailure s!"Cortex lowering failed: {e}"
+    | .ok coreProgram =>
+      IO.println (prettyPrintCore coreProgram)
+      match _root_.Core.typeCheck .quiet coreProgram with
+      | .ok _ => IO.println "Core type checking succeeded."
+      | .error e => exitFailure s!"Core type checking failed: {e}"
+
+def cortexVerifyBinaryCommand : Command where
+  name := "cortexVerifyBinary"
+  args := []
+  flags := interpretFlags ++ verifyOptionsFlags.filter (·.name == "solver")
+  help := "Translate a Laurel Ion program read from stdin to Core through the Cortex pipeline, as \
+           cortexToCoreBinary does, verify it with Core's path explorer (`--vcgen symexec`), which \
+           cuts each loop at its header using the loop's invariants, and print the outcome of each goal under \
+           `VCs:` and then the diagnostics."
+  callback := fun _ pflags => do
+    let ionBytes ← (← IO.getStdin).readBinToEnd
+    let (options, _) ← parseInterpretFlags pflags
+    let combinedProgram ← Strata.readLaurelIonProgram ionBytes
+    let combinedProgram ← match pflags.getString "entry" with
+      | none => pure combinedProgram
+      | some name =>
+        match selectLaurelEntry combinedProgram name with
+        | .ok (program, _) => pure program
+        | .error msg => exitFailure msg
+    let m ← match Cortex.laurelToCortexForRun combinedProgram options.translateOptions (reachableOnly := false) with
+      | .ok m => pure m
+      | .error msg => exitFailure msg
+    let coreProgram ← match toCoreProgram m with
+      | .error e => exitFailure s!"Cortex lowering failed: {e}"
+      | .ok c => pure c
+    let verifyOptions : _root_.Core.VerifyOptions :=
+      { options.verifyOptions with vcgen := .symexec .default }
+    let results ← IO.FS.withTempDir fun dir => do
+      match ← (_root_.Core.verify coreProgram dir verifyOptions).toBaseIO with
+      | .ok r => pure r
+      | .error e => exitFailure s!"Core verification failed: {e}"
+    IO.println "VCs:"
+    for r in results do
+      IO.println s!"{Imperative.MetaData.formatFileRangeD r.obligation.metadata none} [{r.obligation.label}]: {r.formatOutcome}"
+    let phases := Core.coreAbstractedPhases (options := verifyOptions)
+    printDiagnostics (results.mergeSameDisplay.toList.flatMap (toMessages · phases)).toArray
 
 def cortexWireInterpretBinaryCommand : Command where
   name := "cortexWireInterpretBinary"
@@ -215,12 +293,25 @@ def cortexWireCheckBinaryCommand : Command where
     | .ok () => IO.println "Core type checking succeeded."
     | .error e => exitFailure e
 
+def cortexWireTypeCheckBinaryCommand : Command where
+  name := "cortexWireTypeCheckBinary"
+  args := []
+  help := "Check a Cortex program in the Cortex wire format, read as Ion from stdin, without \
+           running it or translating it to Core: lower it as the Cortex interpreter does and \
+           type-check the Cortex program. Exit with an error naming the step that rejected it."
+  callback := fun _ _ => do
+    let program ← readWireProgram (← (← IO.getStdin).readBinToEnd)
+    match Cortex.typeCheckWire program with
+    | .ok () => IO.println "Cortex type checking succeeded."
+    | .error e => exitFailure e
+
 def cortexFrontend : CliFrontend where
   dialects := []
   group := fun _ =>
     { name := "Cortex"
-      commands := [cortexInterpretBinaryCommand, cortexToCoreCommand, cortexWireInterpretBinaryCommand,
-                   cortexWireCheckBinaryCommand] }
+      commands := [cortexInterpretBinaryCommand, cortexToCoreCommand, cortexToCoreBinaryCommand, cortexVerifyBinaryCommand,
+                   cortexWireInterpretBinaryCommand, cortexWireCheckBinaryCommand,
+                   cortexWireTypeCheckBinaryCommand] }
 
 end
 

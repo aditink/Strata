@@ -1537,5 +1537,155 @@ heap API: [call op(c, inout $heap);]
 -/
 #guard_msgs in
 #eval opCalls heapOpenProgram
+meta def preludeDatatypes (p : Wire.Program) : List String :=
+  match p.toCortexWithPreludes with
+  | .ok m => m.datatypes.map (·.name)
+  | .error e => [s!"error: {e}"]
+
+/-- info: [] -/
+#guard_msgs in
+#eval preludeDatatypes preludeProgram
+
+meta def obj : String := "java.lang.Object"
+
+meta def nullable : Ty := .named "NullableRef"
+
+meta def notNull (x : String) (n : Nat) : Cmd :=
+  .assert s!"null_check_{n}" (.op "isNonNull" [.var x]) (some "the reference is not null") (at_ n)
+
+meta def nullableProgram : Wire.Program :=
+  { composites := [{ name := obj, extending := [], fields := [] },
+                   { name := "C", extending := [obj], fields := [{ name := "next", ty := nullable }] }],
+    constrained := [], preludes := ["java"],
+    procedures := [
+      { name := "nulls", inputs := [], outputs := [], throws := none, requires := [], entry := true,
+        source := at_ 110,
+        body := some { entry := "b0", handlers := [], blocks := [
+          blk "b0" [.init "x" nullable (some (.op "Null" [])) (at_ 111),
+                    .assert "isNull" (.op "isNull" [.var "x"]) none (at_ 112),
+                    .init "t" (.named "C") none (at_ 113), .new "t" "C" (at_ 113),
+                    .set "x" (some (.op "NonNull" [.var "t"])) (at_ 114),
+                    notNull "x" 115,
+                    .init "y" (.named obj) none (at_ 116),
+                    .set "y" (some (.op "NullableRef..value!" [.var "x"])) (at_ 116),
+                    .assert "same" (.eq (.var "y") (.var "t")) none (at_ 117),
+                    .readField "x" (.op "NullableRef..value!" [.var "x"]) "C" "next" (at_ 118),
+                    notNull "x" 119] (.finish (at_ 120))] } }] }
+
+/--
+info: 119: the reference is not null does not hold
+-/
+#guard_msgs in
+#eval interpret nullableProgram
+
+/-- info: ["NullableRef"] -/
+#guard_msgs in
+#eval preludeDatatypes nullableProgram
+
+meta def failedCheckProgram : Wire.Program :=
+  { composites := [{ name := obj, extending := [], fields := [] }],
+    constrained := [], preludes := ["java"],
+    procedures := [
+      { name := "unwrapNull", inputs := [], outputs := [], throws := none, requires := [], entry := true,
+        source := at_ 130,
+        body := some { entry := "b0", handlers := [], blocks := [
+          blk "b0" [.init "x" nullable (some (.op "Null" [])) (at_ 131),
+                    notNull "x" 132,
+                    .init "y" (.named obj) none (at_ 133),
+                    .set "y" (some (.op "NullableRef..value!" [.var "x"])) (at_ 133)] (.finish (at_ 134))] } }] }
+
+/--
+info: 132: the reference is not null does not hold
+133: the interpreter fails here: an expression did not evaluate
+-/
+#guard_msgs in
+#eval interpret failedCheckProgram
+
+meta def nullableGlobalProgram : Wire.Program :=
+  { composites := [{ name := obj, extending := [], fields := [] }],
+    constrained := [], preludes := ["java"],
+    globals := [{ name := "A:o", ty := nullable, init := some (.op "Null" []), source := at_ 140 }],
+    procedures := [
+      { name := "A:<clinit>", inputs := [], outputs := [], throws := none, requires := [], entry := true,
+        source := at_ 141,
+        body := some { entry := "b0", handlers := [], blocks := [
+          blk "b0" [.set "A:o" (some (.op "Null" [])) (at_ 142),
+                    .assert "isNull" (.op "isNull" [.var "A:o"]) none (at_ 143)] (.finish (at_ 144))] } }] }
+
+#guard_msgs in
+#eval interpret nullableGlobalProgram
+
+/-- info: ["NullableRef"] -/
+#guard_msgs in
+#eval preludeDatatypes nullableGlobalProgram
+
+meta def nullableArrayProgram : Wire.Program :=
+  { composites := [{ name := obj, extending := [], fields := [] }],
+    constrained := [], preludes := ["java"],
+    procedures := [
+      { name := "nullableArray", inputs := [], outputs := [], throws := none, requires := [], entry := true,
+        source := at_ 150,
+        body := some { entry := "b0", handlers := [], blocks := [
+          blk "b0" [.init "a" (.array nullable) none (at_ 151), .newArray "a" nullable (.int 2) (at_ 151),
+                    .init "n" .int none (at_ 152), .arrayLength "n" (.var "a") (at_ 152),
+                    .assert "length" (.eq (.var "n") (.int 2)) none (at_ 153)] (.finish (at_ 154))] } }] }
+
+/-- info: ["NullableRef"] -/
+#guard_msgs in
+#eval preludeDatatypes nullableArrayProgram
+
+#guard_msgs in
+#eval interpret nullableArrayProgram
+
+/-- Type-check `p` as a Cortex program, without lowering it to Core. Print which step rejected
+`p`, or that the type check passed. -/
+meta def cortexTypeCheck (p : Wire.Program) : IO Unit :=
+  match Cortex.typeCheckWire p with
+  | .error e => IO.println e
+  | .ok () => IO.println "Cortex type checking succeeded."
+
+/--
+info: Cortex type checking succeeded.
+-/
+#guard_msgs in
+#eval cortexTypeCheck program
+
+/--
+info: Cortex type checking failed: procedure branchOnInt: expression 1 has type int, expected bool: Impossible to unify int with bool.
+-/
+#guard_msgs in
+#eval cortexTypeCheck branchesOnInt
+
+/--
+info: invalid Cortex program: 'caller': call to 'add' passes 1 arguments, but it takes 2
+-/
+#guard_msgs in
+#eval cortexTypeCheck (arityCaller ["z"] [.int 1])
+
+/-- A program asserting that the string literal `s` is not empty. -/
+meta def stringLiteral (s : String) : Wire.Program :=
+  { composites := [], constrained := [],
+    procedures := [
+      { name := "str", inputs := [], outputs := [], throws := none, requires := [], entry := false,
+        source := at_ 300,
+        body := some { entry := "b0", handlers := [], blocks := [
+          blk "b0" [.init "s" .string (some (.str s)) (at_ 301),
+                    .assert "nonEmpty" (.op "Bool.Not" [.eq (.var "s") (.str "")]) none (at_ 302)]
+            (.finish (at_ 303))] } }] }
+
+/-! A `str` is a Core string, an SMT-LIB string: one with a code point at or above
+U+30000 is refused, while one below it, U+2FFFF included, is translated. -/
+
+/--
+info: Core type checking succeeded.
+-/
+#guard_msgs in
+#eval typeCheck (stringLiteral ("a" ++ String.singleton (Char.ofNat 0x2FFFF)))
+
+/--
+info: invalid Cortex program: the string literal "a𰀀" has a code point at or above U+30000, which Core's strings (SMT-LIB strings) do not hold
+-/
+#guard_msgs in
+#eval typeCheck (stringLiteral ("a" ++ String.singleton (Char.ofNat 0x30000)))
 
 end Cortex.WireTest

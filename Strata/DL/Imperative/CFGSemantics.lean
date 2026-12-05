@@ -7,6 +7,7 @@ module
 
 public import Strata.DL.Imperative.BasicBlock
 public import Strata.DL.Imperative.StmtSemantics
+public import Strata.DL.Imperative.Logic.TraceInterp
 
 public section
 
@@ -56,6 +57,14 @@ inductive CFGConfig (l CmdT : Type) (P : PureExpr.{u}) : Type u where
 /-- Project the running store from a `CFGConfig`. -/
 @[expose] def CFGConfig.getStore {l CmdT : Type} {P : PureExpr}
     (c : CFGConfig l CmdT P) : SemanticStore P := c.getEnv.store
+
+/-- The configuration `c` with the factory of its environment replaced by `φ` of it
+(`Env.mapFactory`). -/
+@[expose] def CFGConfig.mapFactory {l CmdT : Type} {P : PureExpr}
+    (φ : P.Factory → P.Factory) : CFGConfig l CmdT P → CFGConfig l CmdT P
+  | .atBlock g t ρ => .atBlock g t (ρ.mapFactory φ)
+  | .inBlock g t cs tr ρ => .inBlock g t cs tr (ρ.mapFactory φ)
+  | .terminal ρ => .terminal (ρ.mapFactory φ)
 
 /-- One CFG step over an abstract state: fetch a block, run one command, jump on a condition,
 or `finish`. `StepCFGE` is this relation at `CFG`, `Env` and `CFGConfig`, and a language with a
@@ -127,3 +136,60 @@ abbrev StepCFGE
     [HasBool P] [HasBoolOps P] [HasVal P] [HasFvars P] :
     CFGConfig l CmdT P → List EventT → CFGConfig l CmdT P → Prop :=
   ReflTransTrace (StepCFGE P EvalCmd)
+
+/-- What the transfer `tr` of a block owes in the environment `ρ` reached at the end of its
+    commands, given a precondition `I l` for every block `l` and the postcondition `Post`: a
+    conditional jump owes the precondition of the block it jumps to, by the value of its
+    condition as `StepCFGE` evaluates it, and `finish` owes `Post`. -/
+@[expose] def DetTransferCmd.Post {l : Type} {P : PureExpr} [HasBool P]
+    (I : l → Env P → Prop) (Post : Env P → Prop) : DetTransferCmd l P → Env P → Prop
+  | .condGoto c lt lf _, ρ =>
+    (P.eval ρ.factory ρ.store c = some (HasBool.ttVal ρ.factory) → I lt ρ) ∧
+      (P.eval ρ.factory ρ.store c = some (HasBool.ffVal ρ.factory) → I lf ρ)
+  | .finish _, ρ => Post ρ
+
+/-- A run of a prefix of the commands `cs` from the store `σ`, under the factory `f`: it emits
+    `trace`, ends in `σ'`, and leaves the commands `rest` to run. These are the runs of a block's
+    commands that the `step_cmd` steps of `StepCFGE` make, without the CFG and the transfer,
+    and they may stop after any number of commands. -/
+inductive CmdsRun {P : PureExpr} {CmdT : Type} {EventT : Type _}
+    (EvalCmd : EvalCmdParamE P CmdT EventT) (f : P.Factory) :
+    SemanticStore P → List CmdT → List EventT → SemanticStore P → List CmdT → Prop where
+  /-- Stop before the commands `cs`. -/
+  | stop (σ : SemanticStore P) (cs : List CmdT) : CmdsRun EvalCmd f σ cs [] σ cs
+  /-- Run the command `c`, then go on with `cs`. -/
+  | step {σ σ₁ σ' : SemanticStore P} {c : CmdT} {cs rest : List CmdT} {evs tr : List EventT} :
+      EvalCmd f σ c σ₁ evs → CmdsRun EvalCmd f σ₁ cs tr σ' rest →
+      CmdsRun EvalCmd f σ (c :: cs) (evs ++ tr) σ' rest
+
+/-- What a run of the CFG `cfg` keeps of a variable `y`: before or inside a block of `cfg`, whose
+    commands left do not modify `y`, and at the end, `y` holds `v`. -/
+@[expose] def CFGKeeps {l CmdT : Type} {P : PureExpr} [HasVarsImp P CmdT]
+    (cfg : CFG l (DetBlock l CmdT P)) (y : P.Ident) (v : P.Val) : CFGConfig l CmdT P → Prop
+  | .atBlock g _ ρ => g = cfg ∧ ρ.store y = some v
+  | .inBlock g _ cs _ ρ => g = cfg ∧ (∀ c ∈ cs, y ∉ HasVarsImp.modifiedVars (P := P) c) ∧
+      ρ.store y = some v
+  | .terminal ρ => ρ.store y = some v
+
+/-- What remains of the runs of the commands `cs` from `ρ` in the world `world`: every run of a
+    prefix of `cs` has its assertions hold in `world`, and every run of all of them whose
+    assumptions hold in `world` ends in `Q`. -/
+@[expose] def RestOK {P : PureExpr} {CmdT : Type} (EvalCmd : EvalCmdParamE P CmdT (Event P))
+    {conditionInterp : ConditionInterp P} (world : conditionInterp.World) (ρ : Env P)
+    (cs : List CmdT) (Q : Env P → Prop) : Prop :=
+  ∀ tr σ' rest, CmdsRun EvalCmd ρ.factory ρ.store cs tr σ' rest →
+    Trace.AssertionsHoldIn P conditionInterp world tr ∧
+      (Trace.AssumptionsHold P conditionInterp world tr → rest = [] →
+        Q { ρ with store := σ' })
+
+/-- An invariant of the runs of the CFG `cfg` in the world `world`, given a precondition `I l`
+    for every block `l` and the postcondition `Post`: before a block, its precondition; inside
+    one, what remains of the runs of its commands, to what its transfer owes
+    (`DetTransferCmd.Post`); at the end, the postcondition. -/
+@[expose] def CFGInv {l CmdT : Type} {P : PureExpr} [HasBool P]
+    (EvalCmd : EvalCmdParamE P CmdT (Event P)) {conditionInterp : ConditionInterp P}
+    (cfg : CFG l (DetBlock l CmdT P)) (I : l → Env P → Prop) (Post : Env P → Prop)
+    (world : conditionInterp.World) : CFGConfig l CmdT P → Prop
+  | .atBlock g t ρ => g = cfg ∧ I t ρ
+  | .inBlock g _ cs tr ρ => g = cfg ∧ RestOK EvalCmd world ρ cs (DetTransferCmd.Post I Post tr)
+  | .terminal ρ => Post ρ

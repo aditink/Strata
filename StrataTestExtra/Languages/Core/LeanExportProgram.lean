@@ -5,7 +5,6 @@
 -/
 import Strata.Languages.Core
 import StrataTest.Util.LeanExport
-import StrataTest.Util.OutsideAlphabet
 import Strata.Cli.VerifyOptions
 import StrataLaurel.Tests.Util.TestLaurel
 
@@ -71,16 +70,15 @@ procedure P(x : int, y : int) {
 };
 #end
 
-/-- A cover, a check whose query has a string SMT-LIB cannot spell (U+E0001), so that
-its encoding fails, and an ordinary check. No Core literal spells that string (the parser
-refuses it), so the program writes `"ab"` and `verifyCore` puts the string in its place. -/
+/-- A cover, a check whose query has a term SMT-LIB cannot encode (a `re.loop` whose bound is
+the variable `x`, as SMT-LIB takes its bounds as indices), so that its encoding fails, and an
+ordinary check. -/
 private def notExportedProgram :=
 #strata
 program Core;
-function f (s : string) : int;
 procedure P(x : int) {
   cover [reachable]: int.gt(x, 0);
-  assert [unencodable]: f("ab") == 1;
+  assert [unencodable]: str.in.re("ab", re.loop(re.allchar(), x, 2));
   assert [plain]: int.gt(int.add(x, 1), x);
 };
 #end
@@ -112,7 +110,7 @@ procedure P(a : Map int int, b : Map int int, k : int) {
 #end
 
 /-- A check over sets, which Core encodes without array theory as a declared sort of one
-argument. -/
+argument, and with array theory as an SMT array of Booleans. -/
 private def setProgram :=
 #strata
 program Core;
@@ -174,6 +172,35 @@ procedure P(t : Array int int, u : Array int int) {
 };
 #end
 
+/-- A check over a function value, which Core's encoder sends as an SMT array with or without
+array theory: `apply` reads its function argument with `select`. -/
+private def functionValueProgram :=
+#strata
+program Core;
+function apply(f : int -> int, x : int) : int
+{
+  f(x)
+}
+procedure P(out result : int)
+spec {
+  ensures result == 6;
+}
+{
+  result := apply(fun x : int => int.add(x, 1), 5);
+};
+#end
+
+/-- A check over function values whose argument is a function: `asValue` compares two, which
+Core's encoder sends as constants of the opaque sort `$__FunctionValue`, and is not valid. -/
+private def higherOrderProgram :=
+#strata
+program Core;
+procedure K2(k : (int -> int) -> int, k2 : (int -> int) -> int)
+{
+  assert [asValue]: k == k2;
+};
+#end
+
 /-- Checks over sequences, which Core encodes as a declared sort `Sequence` of one argument:
 `length` follows from the axiom on the length of `Sequence.build`, `empty` does not. -/
 private def sequenceProgram :=
@@ -182,6 +209,84 @@ program Core;
 procedure P(s : Sequence int) {
   assert [length]: Sequence.length(Sequence.build(s, 1)) == int.add(Sequence.length(s), 1);
   assert [empty]: Sequence.length(s) == 0;
+};
+#end
+
+/-- Checks over a datatype of the program: `consHead` is valid, `isNil` is not. -/
+private def datatypeProgram :=
+#strata
+program Core;
+datatype IntList { Nil(), Cons(hd: int, tl: IntList) };
+procedure P(xs : IntList) {
+  assume [isCons]: IntList..isCons(xs);
+  assume [headOne]: IntList..hd(xs) == 1;
+  assert [consHead]: xs == Cons(1, IntList..tl(xs));
+  assert [isNil]: IntList..isNil(xs);
+};
+#end
+
+/-- A check over a datatype with a field of Core's maps, a declared sort without array theory. -/
+private def boxProgram :=
+#strata
+program Core;
+datatype Box () { MkBox(contents: Map int int) };
+procedure P()
+{
+  var m : Map int int;
+  var b : Box;
+  assume [boxed]: b == MkBox(m);
+  assert [sameBox]: MkBox(m) == b;
+};
+#end
+
+/-- Checks over a datatype with a field of a function type, an SMT array whose value sort is
+another datatype. -/
+private def arrayFieldProgram :=
+#strata
+program Core;
+datatype E { E0(), E1(n: int) };
+datatype D { MkD(m: int -> E), Other() };
+procedure P(d : D) {
+  assume [isMk]: D..isMkD(d);
+  assert [same]: d == MkD(D..m(d));
+  assert [wrong]: D..isOther(d);
+};
+#end
+
+/-- Checks over datatypes with fields of sort Bool, each with its tester. -/
+private def boolFieldProgram :=
+#strata
+program Core;
+datatype Flags { NoFlag(), Flag(f1: bool, f2: int) };
+datatype Wrap { MkWrap(b: bool) };
+procedure P(fl : Flags, w : Wrap) {
+  assume [isFlag]: Flags..isFlag(fl);
+  assert [f1set]: Flags..f1(fl);
+  assert [wrapped]: Wrap..isMkWrap(w);
+};
+#end
+
+/-- A check over a datatype with fields of declared sorts named `_root_` and `rfl`, which Lean
+reads specially. -/
+private def specialSortsProgram :=
+#strata
+program Core;
+type _root_;
+type rfl;
+datatype BoxR { MkBoxR(item: _root_, other: rfl), NoBoxR() };
+procedure P(b : BoxR) {
+  assume [isMk]: BoxR..isMkBoxR(b);
+  assert [rebuilt]: b == MkBoxR(BoxR..item(b), BoxR..other(b));
+};
+#end
+
+/-- A check over a datatype named `True`, like Lean's proposition. -/
+private def trueNamedProgram :=
+#strata
+program Core;
+datatype True { T0(), T1(tv: int) };
+procedure P(x : True) {
+  assert [isT0]: True..isT0(x);
 };
 #end
 
@@ -323,14 +428,12 @@ private def withoutRewrite (options : Core.VerifyOptions) :
   IO.ofExcept (Strata.Core.validatePipeline ((Strata.Core.corePipelinePhases options).filter
     (Strata.Core.phaseName · != "contextualRewrite")))
 
-/-- `Strata.Core.verify` through its parts, with the string `a`, U+E0001, `b` in place of each
-    literal `"ab"` (only `notExportedProgram` has one). -/
+/-- `Strata.Core.verify` through its parts. -/
 private def verifyCore (program : StrataDDM.Program) (options : Core.VerifyOptions)
     (pipeline : Option (Core.ValidatedPipeline Core.ProgramFactSet.empty) := none) :
     IO Core.VCResults := do
   let core ← IO.ofExcept (Strata.strataProgramToCore program)
-  (Strata.Core.verifyProgram (Core.Tests.withOutsideAlphabet core) options
-    (pipeline := pipeline)).toIO (fun e => IO.userError e)
+  (Strata.Core.verifyProgram core options (pipeline := pipeline)).toIO (fun e => IO.userError e)
 
 /-- `verifyCore` on `program` with `options`, in the order `withoutRewrite options`. -/
 private def verifyAll (program : StrataDDM.Program) (options : Core.VerifyOptions) :
@@ -646,7 +749,7 @@ are walked as without the phase (`verifyAll`). For each program, the first line 
 of checks the stand-in answers with the phase on, each one twice since the walk asks it once more
 on a fresh solver (`asked`), and the checks exported; the second, each check's verdict with cvc5
 with the phase off and on (`other` for a cover and for a check whose encoding fails;
-`notExportedProgram`'s `unencodable` is one, as `verifyCore` puts U+E0001 in its string). The phase
+`notExportedProgram`'s `unencodable` is one, as its `re.loop` bound is a variable). The phase
 proves both checks of `validProgram` and `plain`; every verdict is the same with the phase off
 and on. -/
 /--
@@ -730,20 +833,19 @@ run_elab do
               throw <| IO.userError s!"A check that is not exported reported an event \
                 ({solver}, {backend})"
 
-/-- Fails unless `events` are one refusal for each of `labels`, in that order, each with no file
-and a diagnostic that contains `reason`. -/
-private def expectRefused (events : Array Event) (labels : List String) (reason : String) :
-    IO Unit := do
-  unless events.map (·.label) == labels.toArray && events.all (fun event =>
-      event.stage == .preparationFailure && event.file.isNone && has event.diagnostic reason) do
-    throw <| IO.userError s!"Expected one refusal saying `{reason}` for each of {labels}: \
-      {events.map fun event => s!"{event.label}: {event.stage} {event.diagnostic}"}"
-
 /-- Fails unless `events` are one export for each of `labels`, in that order. -/
 private def expectExportEvents (events : Array Event) (labels : List String) : IO Unit := do
   unless events.map (·.label) == labels.toArray && events.all (·.stage == .exported) do
     throw <| IO.userError s!"Expected one export for each of {labels}: \
       {events.map fun event => s!"{event.label}: {event.stage} {event.diagnostic}"}"
+
+/-- Whether the exported text `text` binds the array theory in full: its header says so, and it
+binds `Arr`, the three laws (each a premise that starts with the two implicit type arguments) and
+the guarded instance (`arrayInstanceText`). -/
+private def bindsArrayTheoryInFull (text : String) : Bool :=
+  has text "-- The query has SMT arrays:" && has text "\n∀ («Arr» : " &&
+    occurrences text "\n(∀ {«α» : (Sort 1)},\n∀ {«β» : (Sort 1)},\n" == 3 &&
+    has text arrayInstanceText
 
 /-! Core's maps without array theory: the queries reach the declared sort `Map` and are
 exported on the three backends, one file for each check in the scope `all`, and the results,
@@ -751,9 +853,10 @@ with the answers cvc5 gives, are those without the export. Each file compiles on
 binds the sort of two arguments, its `Nonempty` instance and the functions its check reaches. A
 file that reaches `update` carries the two rules as hypotheses.
 
-With array theory the queries use the solver's array sort: every check is refused and has no
-file. There cvc5 proves `overwrite` and `extensional` as well: they need
-extensionality, which the solver's arrays have and the declared sort does not. -/
+With array theory the queries use the solver's array sort, and each check has a file that binds
+the array theory, with its three laws and its guarded instance, and no sort `Map`. There cvc5
+proves `overwrite` and `extensional` as well: they need extensionality, which the solver's arrays
+have and the declared sort does not. -/
 #guard_msgs in
 run_elab do
   liftM (m := IO) <| IO.FS.withTempDir fun root => do
@@ -777,8 +880,6 @@ run_elab do
           (evs.filter (·.stage == .kept)).map (·.label) == (retried.map (·.1)).toArray do
         throw <| IO.userError s!"Expected exports, and on the walk kept files for the checks \
           left `unknown` ({backend}): {evs.map fun event => s!"{event.label}: {event.stage}"}"
-      if (← (expectRefused evs labels "arrays are not translated").toBaseIO) matches .ok _ then
-        throw <| IO.userError s!"Exported checks were taken for refusals ({backend})"
       for file in files, (_, _, rules) in checks do
         compilesAlone file
         let text ← IO.FS.readFile file
@@ -795,16 +896,96 @@ run_elab do
       let (config, dir, events) ← newConfig root s!"maps-arrays-{backend}" .all
       let results ← unchangedByExport (verifyAll mapProgram arrays)
         (verifyAll mapProgram { arrays with leanExport := some config })
-      let _ ← expectExported dir []
+      let files ← expectExported dir (checks.map fun (label, _, _) =>
+        (label, if label == "wrong" then "unknown" else "unsat"))
       -- On the walk, the fresh solver that asks `wrong` again, which cvc5 leaves `unknown` here,
-      -- refuses it again.
-      expectRefused (← events.get) (if backend == "walk" then labels ++ ["wrong"] else labels)
-        "arrays are not translated"
-      if (← (expectExportEvents (← events.get) labels).toBaseIO) matches .ok _ then
-        throw <| IO.userError s!"Refused checks were taken for exports ({backend})"
+      -- finds its file and keeps it.
+      let evs ← events.get
+      expectExportEvents (evs.filter (·.stage == .exported)) labels
+      unless (evs.filter (·.stage != .exported)).map (fun e => (e.label, e.stage)) ==
+          (if backend == "walk" then #[("wrong", Stage.kept)] else #[]) do
+        throw <| IO.userError s!"Expected exports, and on the walk a kept file for `wrong` \
+          ({backend}): {evs.map fun event => s!"{event.label}: {event.stage}"}"
+      for file in files do
+        compilesAlone file
+        let text ← IO.FS.readFile file
+        unless bindsArrayTheoryInFull text && !has text "«Map»" do
+          throw <| IO.userError s!"{file} does not bind the array theory with its three laws \
+            and its guarded instance, or binds a sort `Map` ({backend}):\n{text}"
       unless results.map (·.isSuccess) == #[true, true, true, true, false] do
         throw <| IO.userError s!"cvc5 does not prove exactly the four valid checks with array \
           theory ({backend}): {results.map fingerprint}"
+
+/-! With array theory a set is an SMT array of Booleans. The check of `setProgram` is exported on
+the three backends with a file that binds the array theory, with its three laws and its guarded
+instance, reads the set as `Arr Int Prop` and binds no sort for it (`$__Strata_Set` without array
+theory); the file compiles on its own, cvc5 proves the check, and the results are those without
+the export. -/
+#guard_msgs in
+run_elab do
+  liftM (m := IO) <| IO.FS.withTempDir fun root => do
+    for (backend, options) in backends Core.defaultSolver do
+      let arrays := { options with useArrayTheory := true }
+      let (config, dir, events) ← newConfig root s!"set-arrays-{backend}" .all
+      let results ← unchangedByExport (verifyAll setProgram arrays)
+        (verifyAll setProgram { arrays with leanExport := some config })
+      let files ← expectExported dir [("inserted", "unsat")]
+      unless (← events.get).all (·.stage == .exported) do
+        throw <| IO.userError s!"Expected the check to be exported ({backend}): \
+          {(← events.get).map fun event => s!"{event.label}: {event.stage} {event.diagnostic}"}"
+      for file in files do
+        compilesAlone file
+        let text ← IO.FS.readFile file
+        unless bindsArrayTheoryInFull text && has text "(«Arr» @Int Prop)" &&
+            !has text "Set" do
+          throw <| IO.userError s!"{file} does not bind the array theory with its three laws \
+            and its guarded instance, does not read the set as `Arr Int Prop`, or names a sort \
+            of sets ({backend}):\n{text}"
+      unless results.map (·.isSuccess) == #[true] do
+        throw <| IO.userError s!"cvc5 does not prove the check with array theory ({backend}): \
+          {results.map fingerprint}"
+
+/-! A function value is an SMT array without array theory too: the check of
+`functionValueProgram` is exported on the three backends, with a file that binds the array theory
+and compiles on its own, and the results are those without the export. -/
+#guard_msgs in
+run_elab do
+  liftM (m := IO) <| IO.FS.withTempDir fun root => do
+    for (backend, options) in backends Core.defaultSolver do
+      let (config, dir, events) ← newConfig root s!"function-value-{backend}" .all
+      let _ ← unchangedByExport (verifyAll functionValueProgram options)
+        (verifyAll functionValueProgram { options with leanExport := some config })
+      let files ← expectExported dir [("P_ensures_0", "unsat")]
+      unless (← events.get).all (·.stage == .exported) do
+        throw <| IO.userError s!"Expected the check to be exported ({backend}): \
+          {(← events.get).map fun event => s!"{event.label}: {event.stage} {event.diagnostic}"}"
+      for file in files do
+        compilesAlone file
+        let text ← IO.FS.readFile file
+        unless has text "-- The query has SMT arrays:" && has text "\n∀ («Arr» : " do
+          throw <| IO.userError s!"{file} does not bind the array theory ({backend}):\n{text}"
+
+/-! A variable whose type is a function of a function is a constant of the opaque sort
+`$__FunctionValue`: the file of `asValue`, which compares two, binds that sort and not the array
+theory, so it has no extensionality for them. It compiles on its own, and on the three backends
+the results are those without the export. -/
+#guard_msgs in
+run_elab do
+  liftM (m := IO) <| IO.FS.withTempDir fun root => do
+    for (backend, options) in backends Core.defaultSolver do
+      let options := { options with freshRetry := false }
+      let (config, dir, _) ← newConfig root s!"higher-order-{backend}" .all
+      let _ ← unchangedByExport (verifyAll higherOrderProgram options)
+        (verifyAll higherOrderProgram { options with leanExport := some config })
+      let files ← expectExported dir [("asValue", "sat")]
+      let [asValue] := files
+        | throw <| IO.userError s!"expected one file ({backend})"
+      compilesAlone asValue
+      let valueText ← IO.FS.readFile asValue
+      unless has valueText "\n∀ («$__FunctionValue» : (Sort 1)),\n" &&
+          !has valueText "SMT arrays" do
+        throw <| IO.userError s!"{asValue} does not bind the sort `$__FunctionValue` without \
+          the array theory ({backend}):\n{valueText}"
 
 /-! Other declared sorts: Core's sets without array theory and its sequences, of one argument; a
 type the program declares without a definition, of no argument; and types named like a sort of
@@ -841,6 +1022,41 @@ run_elab do
           unless binders.all (has text) && (boundSorts text arity).length == 1 do
             throw <| IO.userError s!"{file} does not bind the sort and its instance \
               ({backend}):\n{text}"
+
+/-! Datatypes of the program: the checks of `datatypeProgram`, that of `boxProgram`, whose
+datatype has a field of Core's maps (a declared sort without array theory), those of
+`arrayFieldProgram` (a function field whose values are another datatype), of `boolFieldProgram`
+(fields of sort Bool), of `trueNamedProgram` (a datatype named `True`) and of
+`specialSortsProgram` (declared sorts named `_root_` and `rfl`) are exported on the
+three backends; each file compiles on its own, so its witness that the datatypes' laws have a
+model is proved, says in its header that it binds datatypes, and applies its laws in the
+proposition and in the witness. On the three backends the results are those without the
+export. -/
+#guard_msgs in
+run_elab do
+  liftM (m := IO) <| IO.FS.withTempDir fun root => do
+    for (backend, options) in backends Core.defaultSolver do
+      let options := { options with freshRetry := false }
+      for (name, program, checks) in [
+          ("datatype", datatypeProgram, [("consHead", "unsat"), ("isNil", "sat")]),
+          ("box", boxProgram, [("sameBox", "unsat")]),
+          ("arrayField", arrayFieldProgram, [("same", "unsat"), ("wrong", "sat")]),
+          ("boolField", boolFieldProgram, [("f1set", "sat"), ("wrapped", "unsat")]),
+          ("trueNamed", trueNamedProgram, [("isT0", "sat")]),
+          ("specialSorts", specialSortsProgram, [("rebuilt", "unsat")])] do
+        let (config, dir, events) ← newConfig root s!"{name}-{backend}" .all
+        let _ ← unchangedByExport (verifyAll program options)
+          (verifyAll program { options with leanExport := some config })
+        let files ← expectExported dir checks
+        expectExportEvents (← events.get) (checks.map (·.1))
+        for file in files do
+          compilesAlone file
+          let text ← IO.FS.readFile file
+          unless has text "-- The query has SMT datatypes:" &&
+              occurrences text "(@datatypeLaws " == 2 &&
+              has text "\ntheorem datatypes_have_a_model :\n" do
+            throw <| IO.userError s!"{file} does not bind the datatype with its laws and its \
+              witness ({backend}):\n{text}"
 
 /-- The compiled executable. -/
 private def exe : System.FilePath := packageRoot / ".lake/build/bin/strataLaurel"

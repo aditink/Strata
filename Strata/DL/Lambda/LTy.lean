@@ -6,6 +6,8 @@
 module
 
 import Strata.Util.Tactics
+public import Strata.DL.Str.Carrier
+public import Strata.DL.Lambda.NamePrefixes
 public meta import Lean.Elab.Term.TermElabM
 import Std.Data.DTreeMap -- shake: keep
 import Std.Tactic.BVDecide -- shake: keep
@@ -80,6 +82,68 @@ def LMonoTy.bv64 : LMonoTy :=
 @[expose, match_pattern]
 def LMonoTy.string : LMonoTy :=
   .tcons "string" []
+
+/-- The type of the code-point strings (`Strata.Str.Carrier.codePoints`), Core's `cpString`. -/
+@[expose, match_pattern]
+def LMonoTy.cpString : LMonoTy :=
+  .tcons "cpString" []
+
+/-- The type of the UTF-16 unit strings (`Strata.Str.Carrier.units`), Core's `u16String`. -/
+@[expose, match_pattern]
+def LMonoTy.u16String : LMonoTy :=
+  .tcons "u16String" []
+
+/-- The type of the byte strings (`Strata.Str.Carrier.bytes`), Core's `u8String`. -/
+@[expose, match_pattern]
+def LMonoTy.u8String : LMonoTy :=
+  .tcons "u8String" []
+
+/-- The type of the 32-bit unit strings (`Strata.Str.Carrier.units32`), Core's `u32String`. -/
+@[expose, match_pattern]
+def LMonoTy.u32String : LMonoTy :=
+  .tcons "u32String" []
+
+/-- The name of the type of the strings of carrier `c`. SMT-LIB's strings keep the name
+    `string` (Core writes the type `smtString`). -/
+@[expose]
+def strTyName : Strata.Str.Carrier → String
+  | .smt => "string"
+  | .codePoints => "cpString"
+  | .units => "u16String"
+  | .bytes => "u8String"
+  | .units32 => "u32String"
+
+/-- The name of the type of the strings of a carrier is one of the five string type names, and
+    determines the carrier. Kept beside `strTyName`, as a `simp` lemma, so that every file that
+    unfolds the string type names has it, not only those importing `LTyProps`. -/
+@[simp] theorem strTyName_eq_iff (c : Strata.Str.Carrier) (n : String) :
+    strTyName c = n ↔ (c = .smt ∧ n = "string") ∨ (c = .codePoints ∧ n = "cpString") ∨
+      (c = .units ∧ n = "u16String") ∨ (c = .bytes ∧ n = "u8String") ∨
+      (c = .units32 ∧ n = "u32String") := by
+  cases c <;> simp [strTyName, eq_comm]
+
+/-- A name equals the type name of the strings of carrier `c` exactly when it is the one of
+    the five string type names that belongs to `c` (`strTyName_eq_iff` with the name on the left). -/
+@[simp] theorem eq_strTyName_iff (c : Strata.Str.Carrier) (n : String) :
+    n = strTyName c ↔ (c = .smt ∧ n = "string") ∨ (c = .codePoints ∧ n = "cpString") ∨
+      (c = .units ∧ n = "u16String") ∨ (c = .bytes ∧ n = "u8String") ∨
+      (c = .units32 ∧ n = "u32String") := by
+  rw [eq_comm]; exact strTyName_eq_iff c n
+
+/-- The type of the strings of carrier `c`. -/
+@[expose]
+def LMonoTy.strOf (c : Strata.Str.Carrier) : LMonoTy :=
+  .tcons (strTyName c) []
+
+/-- The carrier whose strings have the type named `n`, if there is one. -/
+@[expose]
+def strCarrierOfTyName? : String → Option Strata.Str.Carrier
+  | "string" => some .smt
+  | "cpString" => some .codePoints
+  | "u16String" => some .units
+  | "u8String" => some .bytes
+  | "u32String" => some .units32
+  | _ => none
 
 @[expose, match_pattern]
 def LMonoTy.arrow (t1 t2 : LMonoTy) : LMonoTy :=
@@ -319,6 +383,22 @@ theorem LMonoTys.freeVars_of_cons :
   LMonoTys.freeVars (x :: xs) = LMonoTy.freeVars x ++ LMonoTys.freeVars xs := by
   simp_all [LMonoTys.freeVars]
 
+mutual
+/-- Whether a free type variable of `mty` satisfies `p`: `(LMonoTy.freeVars mty).any p`, without
+    building the list. Specialised at each call, so `p` is not a closure there. -/
+@[specialize] def LMonoTy.anyFreeVar (p : TyIdentifier → Bool) (mty : @& LMonoTy) : Bool :=
+  match mty with
+  | .ftvar x => p x
+  | .bitvec _ => false
+  | .tcons _ ltys => LMonoTys.anyFreeVar p ltys
+
+/-- Whether a free type variable of `mtys` satisfies `p`. -/
+@[specialize] def LMonoTys.anyFreeVar (p : TyIdentifier → Bool) (mtys : @& LMonoTys) : Bool :=
+  match mtys with
+  | [] => false
+  | ty :: rest => LMonoTy.anyFreeVar p ty || LMonoTys.anyFreeVar p rest
+end
+
 
 /--
 Check if two monotypes are alpha-equivalent (equal up to consistent renaming of
@@ -410,6 +490,11 @@ def LTy.freeVars (ty : LTy) : List TyIdentifier :=
   | .forAll xs lty => let lfv := LMonoTy.freeVars lty
                       lfv.removeAll xs
 
+/-- Whether `x` is a free type variable of the scheme `ty`, without building `LTy.freeVars`. -/
+def LTy.hasFreeVar (x : TyIdentifier) (ty : @& LTy) : Bool :=
+  match ty with
+  | .forAll xs lty => lty.anyFreeVar (· == x) && !xs.contains x
+
 /--
 Get the bound type variables in a type scheme.
 -/
@@ -437,6 +522,13 @@ def LTy.toMonoType? (ty : LTy) : Option LMonoTy :=
   match ty with
   | .forAll [] lty => .some lty
   | _ => .none
+
+/-- Whether some type in `tys` mentions a type variable of the type checker's (`genTyPrefix`) or
+    is not a monotype. -/
+@[expose] def LTys.undetermined (tys : LTys) : Bool :=
+  tys.any fun t => match t.toMonoType? with
+    | some m => m.freeVars.any (·.startsWith genTyPrefix)
+    | none => Bool.true
 
 /--
 Unsafe coerce from a type scheme to a mono-type.

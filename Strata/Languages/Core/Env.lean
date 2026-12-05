@@ -53,7 +53,7 @@ instance : Inhabited (Lambda.LExpr ⟨⟨ExpressionMetadata, CoreIdent⟩, LMono
 ---------------------------------------------------------------------
 
 private def formatCoreEntry : PathConditionEntry Expression → Format
-  | .assumption label expr => f!"({label}, {expr.eraseTypes})"
+  | .assumption label expr _ => f!"({label}, {expr.eraseTypes})"
   | .varDecl name ty (.det e) => f!"(init {name} : {ty} := {e.eraseTypes})"
   | .varDecl name ty .nondet => f!"(init {name} : {ty})"
   | .distinct label exprs => f!"(distinct {label}: {exprs.map (·.eraseTypes)})"
@@ -74,7 +74,7 @@ def PathConditions.format (ps : PathConditions Expression) : Format :=
 /-- The expressions a path-condition entry reads: an assumption's body, a `.det` varDecl's
     right-hand side, the operands of a `distinct`; a `.nondet` varDecl reads none. -/
 @[expose] def entryExprs : PathConditionEntry Expression → List Expression.Expr
-  | .assumption _ e => [e]
+  | .assumption _ e _ => [e]
   | .varDecl _ _ (.det e) => [e]
   | .varDecl _ _ .nondet => []
   | .distinct _ exprs => exprs
@@ -97,7 +97,7 @@ def ProofObligation.eraseTypes (d : ProofObligation Expression) : ProofObligatio
   { label := d.label,
     property := d.property,
     assumptions := d.assumptions.map (fun m => m.map (fun
-      | .assumption label expr => .assumption label expr.eraseTypes
+      | .assumption label expr md => .assumption label expr.eraseTypes md
       | .varDecl name ty (.det e) => .varDecl name ty (.det e.eraseTypes)
       | .varDecl name ty .nondet => .varDecl name ty .nondet
       | .distinct label exprs => .distinct label (exprs.map (·.eraseTypes)))),
@@ -223,9 +223,20 @@ def Env.popScope (E : Env) : Env :=
 def Env.factory (E : Env) : (@Lambda.Factory CoreLParams) :=
   E.exprEnv.config.factory
 
-def Env.addFactory (E : Env) (f : (@Lambda.Factory CoreLParams)) : Except Message Env := do
-  let exprEnv ← E.exprEnv.addFactory f
+/-- Update `E.exprEnv` with `f`, taking it out of `E` first, so that `f` holds the only
+    reference and updates it in place. While `E` still holds it, every update would copy the
+    factory. -/
+@[inline] def Env.updateExprEnvM (E : Env)
+    (f : Lambda.LState ⟨ExpressionMetadata, Unit⟩ →
+      Except Message (Lambda.LState ⟨ExpressionMetadata, Unit⟩)) :
+    Except Message Env := do
+  let exprEnv := E.exprEnv
+  let E := { E with exprEnv := {} }
+  let exprEnv ← f exprEnv
   .ok { E with exprEnv := exprEnv }
+
+def Env.addFactory (E : Env) (f : (@Lambda.Factory CoreLParams)) : Except Message Env :=
+  E.updateExprEnvM (·.addFactory f)
 
 /-- Validate that all `@[cases]` parameters in a recursive function block
     reference known datatypes. This is checked at evaluation time because
@@ -259,8 +270,7 @@ def Env.addFactoryFunc (E : Env) (func : (Lambda.LFunc CoreLParams)) : Except Me
   -- function (those it adds to the factory), so a copy mark on it, which only a program built
   -- through the API could carry, is dropped: the encoder reads it from its own declaration.
   let func := { func with attr := Strata.DL.Util.FuncAttr.withoutMonoCopyOf func.attr }
-  let exprEnv ← E.exprEnv.addFactoryFunc func
-  .ok { E with exprEnv := exprEnv }
+  E.updateExprEnvM (·.addFactoryFunc func)
 
 def Env.insertInContext (xt : (Lambda.IdentT Lambda.LMonoTy Unit)) (e : Expression.Expr) (E : Env) : Env :=
   { E with exprEnv.state := E.exprEnv.state.insert xt.ident (xt.ty?, e) }
@@ -352,7 +362,7 @@ def Env.insertFreeVarsInOldestScope
 open Imperative Lambda in
 def PathCondition.merge (cond : Expression.Expr) (pc1 pc2 : PathCondition Expression) : PathCondition Expression :=
   let wrapAssumption (ant : Expression.Expr) : PathConditionEntry Expression → PathConditionEntry Expression
-    | .assumption label e => .assumption label (mkImplies ant e)
+    | .assumption label e md => .assumption label (mkImplies ant e) md
     | entry => entry
   let negCond := LExpr.ite envLoc cond (LExpr.false envLoc) (LExpr.true envLoc)
   let pc1' := pc1.map (wrapAssumption cond)
@@ -392,8 +402,9 @@ def Env.merge (cond : Expression.Expr) (E1 E2 : Env) : Env :=
 
 def Env.addMutualDatatype (E: Env) (block: Lambda.MutualDatatype Unit) : Except Message Env := do
   let f ← Lambda.genBlockFactory (T:=CoreLParams) block
+  -- `E` is not used after `addFactory`, so that its factory is extended in place.
   let env ← E.addFactory f
-  return { env with datatypes := E.datatypes.push block }
+  return { env with datatypes := env.datatypes.push block }
 
 def Env.addDatatypes (E: Env) (blocks: List (Lambda.MutualDatatype Unit)) : Except Message Env :=
   blocks.foldlM Env.addMutualDatatype E

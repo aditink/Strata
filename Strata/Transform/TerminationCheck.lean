@@ -43,9 +43,8 @@ open Strata.DL.Util (FuncAttr)
 open Core.Transform
 
 /-- Prefix of the type variables standing for a callee's type parameters that a call does not
-    determine, in a Core termination lemma.
-    Kept as a literal copy in `Lambda.reservedNamePrefixes`, so type checking still
-    rejects or renames program names that use it. -/
+    determine, in a Core termination lemma. A program may use it: the pass then names them apart
+    from the program's names (`Program.takenWithPrefix`). -/
 @[expose] def termTyVarPrefix : String := "$__termty"
 
 /-- Statistics keys tracked by the termination checking transformation. -/
@@ -228,6 +227,7 @@ private def computeCallMeasure
     (calleeInputTys : List LMonoTy)
     (inst : Option SubstOne)
     (callArgs : List Expression.Expr)
+    (rankName : String → String := adtRankFuncName)
     : Except String Expression.Expr :=
   match calleeKind with
   | .structural calleeIdx calleeDtName =>
@@ -243,7 +243,7 @@ private def computeCallMeasure
         -- TODO: prove that the transformations preserve typing; then this branch is
         -- provably unreachable on pipeline input.
         let rankTy := inst.map fun σ => LMonoTy.subst [σ] (.arrow calleeAdtTy .int)
-        .ok (LExpr.mkApp coreLoc (.op coreLoc (adtRankFuncName calleeDtName) rankTy) [arg])
+        .ok (LExpr.mkApp coreLoc (.op coreLoc (rankName calleeDtName) rankTy) [arg])
     | _, _ => .error s!"termination checking '{calleeName}': decreasing parameter index {calleeIdx} is out of range at call site"
   | .intValued calleeMeasure =>
     if calleeFormals.length != callArgs.length then
@@ -258,15 +258,19 @@ private def computeCallMeasure
 
 /-- Compute the caller's measure expression from its DecreasesKind. -/
 private def computeCallerMeasure (func : Function) (kind : DecreasesKind)
-    : Except String Expression.Expr :=
+    (rankName : String → String := adtRankFuncName) : Except String Expression.Expr :=
   match kind with
   | .structural idx dtName =>
     match func.inputs.keys[idx]?, func.inputs.values[idx]? with
     | some param, some adtTy =>
-      .ok (LExpr.mkApp coreLoc (.op coreLoc (adtRankFuncName dtName) (.some (.arrow adtTy .int)))
+      .ok (LExpr.mkApp coreLoc (.op coreLoc (rankName dtName) (.some (.arrow adtTy .int)))
         [.fvar coreLoc param (.some adtTy)])
     | _, _ => .error s!"termination checking '{func.name.name}': decreasing parameter index {idx} is out of range"
   | .intValued m => .ok m
+
+/-- The phase name the lemmas `termCheck` adds are marked with (`MetaData.markGenerated`): its
+    origin map reports them on lines of their own (`generatedByMark`). -/
+@[expose] def generatedMark : String := "termCheck"
 
 /-- Generate the termination-checking lemmas for a single function: one per
     obligation, quantified over the function's inputs and generic in its type
@@ -286,10 +290,12 @@ private def mkTermCheckLemmas
     (funcKindMap : List (String × DecreasesKind × Function))
     (adtRankAxioms : List (String × Expression.Expr))
     (tf : @TypeFactory Unit)
+    (tyTaken : Std.HashSet String := {})
+    (rankName : String → String := adtRankFuncName)
     : Except String (List Lemma) := do
   let some body := func.body | return []
   let recFuncNames := block.map (·.name.name)
-  let callerMeasure ← computeCallerMeasure func callerKind
+  let callerMeasure ← computeCallerMeasure func callerKind rankName
   -- Safe to use caller's kind: mixed mutual blocks are rejected in `termCheck`
   let needsNonNeg := match callerKind with
     | .intValued _ => true
@@ -299,14 +305,14 @@ private def mkTermCheckLemmas
     match funcKindMap.find? (fun (n, _, _) => n == calleeName) with
     | some (_, calleeKind, callee) =>
       let inst := (LFuncDefined.opInstance? callee opTy).map
-        (SubstOne.completeParams callee.typeArgs termTyVarPrefix)
+        (SubstOne.completeParams callee.typeArgs termTyVarPrefix · tyTaken)
       -- A type-checked call's annotation always instantiates the callee's signature. One that
       -- does not would give the call's measure a type the lemma does not bind.
       if opTy.isSome && inst.isNone then
         throw s!"termination checking '{func.name.name}': the type annotation of its call to \
           '{calleeName}' does not instantiate the signature of '{calleeName}'"
       match computeCallMeasure tf calleeName calleeKind callee.inputs.keys
-          callee.inputs.values inst callArgs with
+          callee.inputs.values inst callArgs rankName with
       | .ok callMeasure =>
         if callMeasure.hasBVar then
           .error s!"termination checking '{func.name.name}': decreasing argument contains a bound variable"
@@ -334,7 +340,7 @@ private def mkTermCheckLemmas
           | some block => block.map (·.name)
           | none => [callerDtName]
         let relevantAxioms := adtRankAxioms.filter fun (name, _) =>
-          relevantDtNames.any (fun dtName => name.startsWith (adtRankFuncName dtName))
+          relevantDtNames.any (fun dtName => name.startsWith (rankName dtName))
         let tySubst := mkTySubst tf callerAdtTy
         relevantAxioms.map fun (_, e) => e.applyTypeSubst tySubst
       | none => []
@@ -343,7 +349,7 @@ private def mkTermCheckLemmas
   return obligations.mapIdx fun i ob =>
     let e := hyps.foldr (init := ob) fun p body => LExpr.mkApp coreLoc boolImpliesOp [p, body]
     { name := s!"{func.name.name}_terminates_{i}", typeArgs := func.typeArgs,
-      e := Lemma.forallAbstractingCalls block func.inputs.toList e }
+      e := Lemma.forallAbstractingCalls block func.typeArgs func.inputs.toList e }
 
 /-- Result of generating adtRank declarations for a mutual datatype block. -/
 private structure AdtRankDecls where
@@ -351,26 +357,36 @@ private structure AdtRankDecls where
   axioms : List (String × Expression.Expr)
 
 /-- Generate adtRank function declarations and axiom expressions for all
-    datatypes in the mutual block containing `adtName`. -/
+    datatypes in the mutual block containing `adtName`, the rank function of a datatype `D`
+    being named `rankName D`. -/
 private def mkAdtRankDecls
     (adtName : String) (tf : @TypeFactory Unit)
     (md : Imperative.MetaData Expression)
+    (rankName : String → String := adtRankFuncName)
     : AdtRankDecls :=
   match tf.getBlock? adtName with
   | none => ⟨[], []⟩
   | some block =>
     { namedDecls := block.map fun dt =>
-        (dt.name, Decl.func (mkAdtRankFunc (T := CoreLParams) dt).toFunc md)
+        (dt.name, Decl.func (mkAdtRankFunc (T := CoreLParams) dt rankName).toFunc md)
       axioms := block.flatMap fun dt =>
-        let axioms := mkAdtRankAxioms (T := CoreLParams) dt block coreLoc
+        let axioms := mkAdtRankAxioms (T := CoreLParams) dt block coreLoc rankName
         axioms.mapIdx fun i ax =>
-          (s!"{adtRankFuncName dt.name}_{i}", ax) }
+          (s!"{rankName dt.name}_{i}", ax) }
 
 /-- The declaration loop of `termCheck`: generates the rank functions and the termination
-    lemmas of each recursive block, and passes every other declaration through. -/
+    lemmas of each recursive block, and passes every other declaration through. The lemmas name
+    the type parameters of a callee that a call does not determine apart from `tyTaken`. The rank
+    function of a datatype `D` is `adtRankFuncName D`, or `adtRankFuncName D` with a `_k`
+    suffix when that name is in `taken`, is a function the state's factory holds (such as one
+    the caller supplies), or is a function `decls` declares (`Strata.Name.freshName`). -/
 def termCheckDecls (taken : Std.HashSet String) (decls : List Decl) (tf : @TypeFactory Unit)
-    (emittedAdtRank : Std.HashSet String)
+    (emittedAdtRank : Std.HashSet String) (tyTaken : Std.HashSet String := {})
     : CoreTransformM (Bool × List Decl) := do
+  let rankTaken := ((← getFactory).toArray.foldl (init := taken) fun t f => t.insert f.name.name)
+    |>.insertMany ((decls.flatMap Decl.funcNames).map (·.name))
+  let rankName (dtName : String) : String :=
+    Strata.Name.freshName rankTaken (adtRankFuncName dtName)
   let mut acc : Array Decl := #[]
   let mut changed := false
   let mut remaining := decls
@@ -417,7 +433,7 @@ def termCheckDecls (taken : Std.HashSet String) (decls : List Decl) (tf : @TypeF
           allAdtNames.foldl (init := ({}, [])) fun (seen, acc') adtName =>
             if seen.contains adtName then (seen, acc')
             else
-              let r := mkAdtRankDecls adtName tf md
+              let r := mkAdtRankDecls adtName tf md rankName
               (r.namedDecls.foldl (fun s (n, _) => s.insert n) seen, r :: acc')
         let results := revResults.reverse
         { namedDecls := results.flatMap (·.namedDecls)
@@ -436,7 +452,8 @@ def termCheckDecls (taken : Std.HashSet String) (decls : List Decl) (tf : @TypeF
         let lemmas ← match callerKind with
           | none => pure []
           | some (_, kind, _) =>
-            match mkTermCheckLemmas func funcs kind funcKindMap allAdtRank.axioms tf with
+            match mkTermCheckLemmas func funcs kind funcKindMap allAdtRank.axioms tf tyTaken
+                rankName with
             | .error msg => do throwErr msg; pure []
             | .ok r => pure r
         let mut revNamed : List Lemma := []
@@ -446,7 +463,14 @@ def termCheckDecls (taken : Std.HashSet String) (decls : List Decl) (tf : @TypeF
           revNamed := { l with name } :: revNamed
         revTermLemmass := revNamed.reverse :: revTermLemmass
       let termLemmass := revTermLemmass.reverse
-      let termDecls := termLemmass.flatten.map (Decl.lemma · md)
+      -- Each lemma is marked as this phase's (`generatedMark`) and with its function, position
+      -- and count (`terminationMark`), so that a run can tell whether it proved the function's
+      -- termination.
+      let marked : List (Lemma × Imperative.MetaData Expression) :=
+        (funcs.zip termLemmass).flatMap fun (func, ls) =>
+          ls.mapIdx fun i l =>
+            (l, (md.markGenerated generatedMark).push (terminationMark func.name.name i ls.length))
+      let termDecls := marked.map fun p => Decl.lemma p.1 p.2
       incrementStat s!"{Stats.termCheckLemmasGenerated}" termDecls.length
       let funcs' := (funcs.zip termLemmass).map fun (func, lemmas) =>
         { func with lemmas := func.lemmas ++ lemmas.map (·.name) }
@@ -470,11 +494,14 @@ def termCheckDecls (taken : Std.HashSet String) (decls : List Decl) (tf : @TypeF
   return (changed, acc.toList)
 
 /-- Main transformation: iterate over declarations, generating adtRank axioms
-    and termination-checking lemmas for each `recFuncBlock`. -/
-def termCheck (p : Program) : CoreTransformM (Bool × Program) := do
+    and termination-checking lemmas for each `recFuncBlock`. The lemmas name the type parameters
+    of a callee that a call does not determine `termTyVarPrefix` followed by their position, apart
+    from the names in `tyTaken`. -/
+def termCheck (p : Program) (tyTaken : Std.HashSet String := {}) :
+    CoreTransformM (Bool × Program) := do
   -- Generated lemmas are named away from every name of the program.
   let taken := Std.HashSet.ofList p.takenNames
-  let (changed, newDecls) ← termCheckDecls taken p.decls TypeFactory.default {}
+  let (changed, newDecls) ← termCheckDecls taken p.decls TypeFactory.default {} tyTaken
   return (changed, { decls := newDecls })
 
 end TermCheck

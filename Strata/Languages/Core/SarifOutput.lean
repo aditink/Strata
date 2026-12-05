@@ -136,11 +136,18 @@ def outcomePartialModelMarker (outcome : VCOutcome)
 /-- The message text of `vcr` in outcome `outcome`: `outcomeToMessage` of the per-check models
     `vcr.checkModels`, followed by their partial-model marker (`outcomePartialModelMarker` of
     `vcr.checkModelMissing`). A check whose component is `none` prints the model its own result
-    carries and contributes no partial-model marker. -/
+    carries and contributes no partial-model marker. A counterexample the reconstruction gate did
+    not confirm (`VCResult.counterexampleNotConfirmed`) reads `Unknown (<why>)` when both checks
+    are `unknown`, and otherwise has ` (<why>)` appended, `<why>` being
+    `VCResult.notConfirmedText`. -/
 def sarifMessage (vcr : VCResult) (outcome : VCOutcome) : String :=
-  outcomeToMessage outcome vcr.checkModels ++
-    outcomePartialModelMarker outcome vcr.checkModels vcr.checkModelMissing.1
-      vcr.checkModelMissing.2
+  let marker := outcomePartialModelMarker outcome vcr.checkModels vcr.checkModelMissing.1
+    vcr.checkModelMissing.2
+  if vcr.counterexampleNotConfirmed then
+    match outcome.satisfiabilityProperty, outcome.validityProperty with
+    | .unknown _, .unknown _ => s!"Unknown ({vcr.notConfirmedText})"
+    | _, _ => s!"{outcomeToMessage outcome vcr.checkModels}{marker} ({vcr.notConfirmedText})"
+  else outcomeToMessage outcome vcr.checkModels ++ marker
 
 /-- Extract location information from metadata -/
 def extractLocation (files : Map Strata.Uri Lean.FileMap) (md : Imperative.MetaData Expression) : Option Location := do
@@ -159,10 +166,13 @@ def propertyTypeToClassification : Imperative.PropertyType → String
   | .cover => "cover"
   | .assert => "assert"
 
-/-- Extract related location information from metadata (e.g., original assertion location). -/
-def extractRelatedLocations (files : Map Strata.Uri Lean.FileMap) (md : Imperative.MetaData Expression) : Array Strata.Sarif.RelatedLocation :=
-  let ranges := Imperative.getRelatedFileRanges md
-  ranges.foldl (init := (#[], 1)) (fun (acc, idx) fr =>
+/-- Extract related location information from metadata (e.g., original assertion location), then
+    each of `callSites` as a call site. -/
+def extractRelatedLocations (files : Map Strata.Uri Lean.FileMap) (md : Imperative.MetaData Expression)
+    (callSites : List Strata.FileRange := []) : Array Strata.Sarif.RelatedLocation :=
+  let ranges := (Imperative.getRelatedFileRanges md).toList.map ((·, "original assertion location")) ++
+    callSites.map ((·, "call site"))
+  ranges.foldl (init := (#[], 1)) (fun (acc, idx) (fr, text) =>
     match files.find? fr.file with
     | none => (acc, idx)
     | some fileMap =>
@@ -172,15 +182,35 @@ def extractRelatedLocations (files : Map Strata.Uri Lean.FileMap) (md : Imperati
         artifactLocation := { uri },
         region := { startLine := startPos.line, startColumn := startPos.column }
       }
-      (acc.push { id := idx, physicalLocation := physLoc, message := { text := "original assertion location" } }, idx + 1)
+      (acc.push { id := idx, physicalLocation := physLoc, message := { text } }, idx + 1)
   ) |>.1
 
-/-- Convert a VCResult to a SARIF Result, with the message `sarifMessage`. -/
+/-- Convert a VCResult to a SARIF Result, with the message `sarifMessage`. Its `counterexample*`
+    properties record the source-counterexample reconstruction and do not depend on the result's
+    `level` or message: under `CELMode.advisory` they record the reconstruction without changing
+    the reported outcome, computing a deferred one (`VCResult.withDeferredLift`). -/
 def vcResultToSarifResult (mode : VerificationMode) (files : Map Strata.Uri Lean.FileMap) (vcr : VCResult) : Strata.Sarif.Result :=
+  let vcr := vcr.withDeferredLift
   let ruleId := vcr.obligation.label
-  let relatedLocations := extractRelatedLocations files vcr.obligation.metadata
+  let relatedLocations := extractRelatedLocations files vcr.obligation.metadata vcr.callSites
+  let partEntries : Array Strata.Sarif.PartResult := vcr.failedPartResults.toArray.map
+    fun (part, o, m) =>
+      -- A part's counterexample goes in its own field, so its outcome does not print it again.
+      { part, outcome := match o with
+          | .ok o => if m.isEmpty then outcomeToMessage o else outcomeToMessage o (some [], some [])
+          | .error e => s!"Verification error: {e}",
+        counterexample := if m.isEmpty then "" else toString (Std.format m) }
+  let source := vcr.sourceCounterexampleProperties
+  let chain := vcr.sourceCounterexampleChain
   let properties : Strata.Sarif.PropertyBag :=
-    { propertyType := propertyTypeToClassification vcr.obligation.property }
+    { propertyType := propertyTypeToClassification vcr.obligation.property
+      counterexampleStatus := source.map fun (status, _) => status
+      counterexampleQuality := source.bind fun (_, quality) => quality
+      counterexampleChain := chain.map fun slices =>
+        (slices.map fun s =>
+          ({ quality := s.quality, oracle := s.oracle.toArray, claimFuel := s.claimFuel } :
+            Strata.Sarif.CounterexampleSlice)).toArray
+      parts := if partEntries.isEmpty then none else some partEntries }
   let locations := match extractLocation files vcr.obligation.metadata with
     | some loc => #[locationToSarif loc]
     | none => #[]
@@ -196,11 +226,21 @@ def vcResultToSarifResult (mode : VerificationMode) (files : Map Strata.Uri Lean
     { ruleId, level, message, locations, relatedLocations, properties }
   | .ok outcome =>
     let level := outcomeToLevel mode vcr.obligation.property outcome
-    let messageText := sarifMessage vcr outcome
+    -- A line whose parts did not pass names each, with its own outcome and counterexample.
+    let parts := vcr.failedPartResults.map fun (part, o, _) =>
+      match o with
+      | .ok o => s!"{part}: {outcomeToMessage o}"
+      | .error e => s!"{part}: verification error: {e}"
+    let messageText :=
+      if parts.isEmpty then sarifMessage vcr outcome
+      else s!"{sarifMessage vcr outcome} ({"; ".intercalate parts})"
     let message : Strata.Sarif.Message := { text := messageText }
     { ruleId, level, message, locations, relatedLocations, properties }
 
-/-- Convert VCResults to a SARIF document -/
+/-- Convert VCResults to a SARIF document. A result with a deferred lift
+    (`VCResult.deferredLift`, under `advisory` without `outputSarif`) gets it computed here:
+    for a result whose gated check has a model, that runs the pipeline's phases once more for
+    the run's results and lifts the result, outside any phase of the run's profile. -/
 def vcResultsToSarif (mode : VerificationMode) (files : Map Strata.Uri Lean.FileMap) (vcResults : VCResults) : Strata.Sarif.SarifDocument :=
   let tool : Strata.Sarif.Tool := {
     driver := {
@@ -230,6 +270,9 @@ def Core.Sarif.writeSarifOutput
     (files : Map Strata.Uri Lean.FileMap)
     (vcResults : Core.VCResults)
     (outputPath : String) : IO Unit := do
+  let vcResults := vcResults.map (·.withDeferredLift)
+  if let some msg := vcResults.findSome? (·.liftFallback) then
+    IO.eprintln s!"[Strata.Core] Counterexample lifting: {Core.inlinedEnvFallbackMessage msg}"
   let sarifDoc := Core.Sarif.vcResultsToSarif mode files vcResults
   let sarifJson := Strata.Sarif.toPrettyJsonString sarifDoc
   try

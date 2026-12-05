@@ -9,10 +9,10 @@ meta import Strata.Languages.Core
 meta import Strata.Languages.Core.DDMTransform.Translate
 meta import Strata.Languages.Core.IncrementalSolve
 meta import StrataTest.Util.LeanExport
-meta import StrataTest.Util.OutsideAlphabet
 meta import Strata.Languages.Core.ObligationExtraction
 meta import Strata.Transform.CommonSubexprElim
 meta import Strata.Examples.EmbeddedData
+meta import StrataTest.Util.OutsideAlphabet
 meta import StrataDDM.Elab
 meta import StrataDDM.BuiltinDialects.Init
 import StrataDDM.Integration.Lean.HashCommands
@@ -39,10 +39,6 @@ open Strata
 
 private def parse (p : StrataDDM.Program) : Core.Program :=
   (TransM.run Inhabited.default (translateProgram p)).fst
-
-/-- `parse p` with the string `a`, U+E0001, `b` in place of each literal `"ab"`. -/
-private def parseOutsideAlphabet (p : StrataDDM.Program) : Core.Program :=
-  Core.Tests.withOutsideAlphabet (parse p)
 
 /-- Report naming workers. Only used where the run has one worker or a scripted
     interleaving. -/
@@ -339,6 +335,39 @@ session 0: 4 checks, 1 contexts
 -/
 #guard_msgs in
 #eval report lemmasAmongDecls 1
+
+/-! ### An assumption of one branch is not assumed by the other
+
+The first arm of `if *` assumes `x == 0` before its own assertion; the second asserts `x == 0`
+with nothing assumed. A solver that kept the first arm's assumption would prove the second arm's
+assertion. Each arm is a leaf, so a session of its own (`planSessions` starts one per leaf). With
+one worker, one solver walks both sessions, rebuilt between them, and the second arm's
+assertion is refuted. -/
+
+private def assumeInOtherArm :=
+#strata
+program Core;
+
+procedure P()
+{
+  var x : int;
+  if * {
+    assume [zero]: x == 0;
+    assert [first]: x == 0;
+  } else {
+    assert [second]: x == 0;
+  }
+};
+#end
+
+/--
+info: first: session 0 proved
+second: session 1 REFUTED
+session 0: 0 checks, 1 contexts
+session 1: 1 checks, 1 contexts
+-/
+#guard_msgs in
+#eval report assumeInOtherArm 1
 
 /-! ### The lemmas of a program share a context
 
@@ -1826,9 +1855,9 @@ b1: not checked
 
 `L` is asserted twice. The copy in the first arm shares its session with `usesF`, which keeps the
 false axiom `bad`, and lazy pruning leaves it to `L`, which the walk then proves. The copy in the
-second arm is a session of one, sent alone: it is asked its own obligation, which drops `bad`,
-and is refuted, whatever the other copy of `L` got. Under `--stop-on-first-error` that refutation
-stops the run, which so reports the failure. -/
+second arm is a session of one, sent alone: it is asked its own obligation, which drops `bad`.
+The solver refutes it, and since that counterexample may break `bad`, it is asked again with
+every axiom, which proves it. -/
 
 private def labelSharedWithWalked :=
 #strata
@@ -1852,7 +1881,7 @@ procedure P()
 /--
 info: usesF: proved
 L: proved
-L: REFUTED
+L: proved
 -/
 #guard_msgs in
 #eval do
@@ -2499,10 +2528,10 @@ private def bothWays (name : String) (p : Core.Program) (options : VerifyOptions
 info: DoubleTwice.core.st: agree on 2
 HeapReasoning.core.st: agree on 50
 IrrelevantAxioms.core.st: agree on 1
-LoopSimple.core.st: agree on 8
+LoopSimple.core.st: agree on 5
 SafeBvOps.core.st: agree on 8, 8 with a counterexample
 SimpleProc.core.st: agree on 2
-TwoLoops.core.st: agree on 4
+TwoLoops.core.st: agree on 2
 -/
 #guard_msgs in
 #eval show IO Unit from do
@@ -2519,10 +2548,10 @@ compared with the per-obligation path rather than that path with itself. -/
 info: DoubleTwice.core.st: agree on 2
 HeapReasoning.core.st: agree on 50
 IrrelevantAxioms.core.st: agree on 1
-LoopSimple.core.st: agree on 8
+LoopSimple.core.st: agree on 5
 SafeBvOps.core.st: agree on 8, 8 with a counterexample
 SimpleProc.core.st: agree on 2
-TwoLoops.core.st: agree on 4
+TwoLoops.core.st: agree on 2
 -/
 #guard_msgs in
 #eval show IO Unit from do
@@ -2798,9 +2827,11 @@ refutable: agree on 1, 1 with a counterexample
 /-! ### The pruning mode can change a verdict
 
 `contra` contradicts itself, and `usesF`'s pruning keeps it while `other`'s drops it. Without
-`--incremental` each goal is asked its own question: `usesF` holds, `other` fails. Lazy pruning
-leaves `contra` on the solver for `other`, which is then proved. Exact pruning, set the way
-`--incremental-pruning exact` sets it, gives the per-obligation verdicts. -/
+`--incremental` each goal is asked its own question: `usesF` holds, and `other`'s
+counterexample may break the dropped `contra`, so `other` is asked again with every axiom,
+which proves it. Lazy pruning leaves `contra` on the solver for `other`, which is then
+proved. Exact pruning, set the way `--incremental-pruning exact` sets it, gives the
+per-obligation verdicts. -/
 
 private def contraAxiom :=
 #strata
@@ -2811,9 +2842,9 @@ procedure P (x : int) { assert [usesF]: f(0) == 1; assert [other]: x == 3; };
 #end
 
 /--
-info: per-obligation: usesF ✅ pass, other ❌ fail
+info: per-obligation: usesF ✅ pass, other ✅ pass
 lazy: usesF ✅ pass, other ✅ pass
-exact: usesF ✅ pass, other ❌ fail
+exact: usesF ✅ pass, other ✅ pass
 -/
 #guard_msgs in
 #eval show IO Unit from do
@@ -2825,6 +2856,192 @@ exact: usesF ✅ pass, other ❌ fail
     | .ok rs => IO.println s!"{name}: {", ".intercalate (rs.toList.map fun r =>
         s!"{r.obligation.label} {r.formatOutcome}")}"
     | .error e => IO.println s!"{name}: error: {e}"
+
+/-- For each labelled run of `p`, `label: goal verdict, …` with the first `take label` results,
+    or the run's error. -/
+private def printRuns (p : StrataDDM.Program) (runs : List (String × VerifyOptions))
+    (pipeline : Option (Core.ValidatedPipeline Core.ProgramFactSet.empty) := withoutSymbolicEval)
+    (take : String → Nat := fun _ => 1000) : IO Unit := do
+  for (label, options) in runs do
+    match ← (Strata.Core.verifyProgram (parse p) options (pipeline := pipeline)).toBaseIO with
+    | .ok rs => IO.println s!"{label}: {", ".intercalate ((rs.toList.take (take label)).map fun r =>
+        s!"{r.obligation.label} {r.formatOutcome}")}"
+    | .error e => IO.println s!"{label}: error: {e}"
+
+/-- The four pruning modes on `base`, each per obligation and then under `--incremental` with
+    exact pruning (labelled `, exact`). -/
+private def everyMode (base : VerifyOptions := VerifyOptions.quiet) :
+    List (String × VerifyOptions) :=
+  [false, true].flatMap fun incremental =>
+    [("Off", Core.IrrelevantAxiomsMode.Off), ("Aggressive", .Aggressive), ("Precise", .Precise),
+      ("Directed", .Directed)].map fun (name, mode) =>
+      (if incremental then s!"{name}, exact" else name,
+       { base with removeIrrelevantAxioms := mode, incremental, exactPruning := incremental })
+
+/-! Aggressive and precise pruning drop `contra` for `other`, which does not mention `f`, and
+the solver refutes `other` without it. That counterexample may break `contra`, so `other` is
+asked again with every axiom, which proves it: in every mode `other` passes, as it does with
+pruning off. Directed pruning keeps `contra`, as it mentions no constant. Under
+`--incremental`, exact pruning asks each goal its own question, with the same verdicts. -/
+
+/--
+info: Off: usesF ✅ pass, other ✅ pass
+Aggressive: usesF ✅ pass, other ✅ pass
+Precise: usesF ✅ pass, other ✅ pass
+Directed: usesF ✅ pass, other ✅ pass
+Off, exact: usesF ✅ pass, other ✅ pass
+Aggressive, exact: usesF ✅ pass, other ✅ pass
+Precise, exact: usesF ✅ pass, other ✅ pass
+Directed, exact: usesF ✅ pass, other ✅ pass
+-/
+#guard_msgs in
+#eval printRuns contraAxiom everyMode
+
+/-! Lemmas that contradictory axioms prove. Aggressive and precise pruning drop the axioms, which
+`l` does not mention, and the solver refutes `l` without them; asked again with every axiom, `l`
+is proved, as it is with pruning off. Directed pruning keeps them. Both programs run through the
+default pipeline, with and without `--incremental` (exact pruning). -/
+
+private def contradictoryLemma :=
+#strata
+program Core;
+axiom [a]: int.gt(1, 2);
+lemma [l]: int.gt(1, 2);
+#end
+
+private def contradictoryConstant :=
+#strata
+program Core;
+const c : int;
+axiom [a1]: c == 1;
+axiom [a2]: c == 2;
+lemma [l]: int.gt(1, 2);
+#end
+
+/--
+info: contradictoryLemma, Off: l ✅ pass
+contradictoryLemma, Aggressive: l ✅ pass
+contradictoryLemma, Precise: l ✅ pass
+contradictoryLemma, Directed: l ✅ pass
+contradictoryLemma, Off, exact: l ✅ pass
+contradictoryLemma, Aggressive, exact: l ✅ pass
+contradictoryLemma, Precise, exact: l ✅ pass
+contradictoryLemma, Directed, exact: l ✅ pass
+contradictoryConstant, Off: l ✅ pass
+contradictoryConstant, Aggressive: l ✅ pass
+contradictoryConstant, Precise: l ✅ pass
+contradictoryConstant, Directed: l ✅ pass
+contradictoryConstant, Off, exact: l ✅ pass
+contradictoryConstant, Aggressive, exact: l ✅ pass
+contradictoryConstant, Precise, exact: l ✅ pass
+contradictoryConstant, Directed, exact: l ✅ pass
+-/
+#guard_msgs in
+#eval show IO Unit from do
+  for (pname, p) in [("contradictoryLemma", contradictoryLemma),
+      ("contradictoryConstant", contradictoryConstant)] do
+    printRuns p (everyMode.map fun (l, o) => (s!"{pname}, {l}", o)) (pipeline := none)
+
+/-! Checked for both reachability and validity (`checkLevel := full`), a goal whose pruned
+reachability check comes back satisfiable gets the same answer with and without `--incremental`:
+the reachability check is asked again with every axiom on either back end. -/
+
+private def reachablePass :=
+#strata
+program Core;
+function f(x : int) : int;
+axiom [fPos]: int.gt(f(0), 0);
+procedure P (x : int) { assume [xPos]: int.gt(x, 0); assert [ok]: int.ge(x, 1); };
+#end
+
+/--
+info: Aggressive: ok ✅ always true and is reachable from declaration entry
+Aggressive, exact: ok ✅ always true and is reachable from declaration entry
+-/
+#guard_msgs in
+#eval printRuns reachablePass <| (everyMode { VerifyOptions.quiet with checkLevel := .full }).filter
+  (·.1.startsWith "Aggressive")
+
+/-! When the query with every axiom is satisfiable too, the failure is guaranteed and is
+reported, in every pruning mode and on both back ends: `fPos` is dropped for `other`, which it
+does not help. -/
+
+private def failsWithEveryAxiom :=
+#strata
+program Core;
+function f(x : int) : int;
+axiom [fPos]: int.gt(f(0), 0);
+procedure P (x : int) { assert [other]: x == 3; };
+#end
+
+/--
+info: Off: other ❌ fail
+Aggressive: other ❌ fail
+Precise: other ❌ fail
+Directed: other ❌ fail
+Off, exact: other ❌ fail
+Aggressive, exact: other ❌ fail
+Precise, exact: other ❌ fail
+Directed, exact: other ❌ fail
+-/
+#guard_msgs in
+#eval printRuns failsWithEveryAxiom everyMode
+
+/-! Under `--stop-on-first-error`, the pruned refutation of `other` does not stop the run: asked
+again with every axiom, `other` is proved, and the goal after it is checked too. -/
+
+private def contraFirst :=
+#strata
+program Core;
+function f(x : int) : int;
+axiom [contra]: f(0) == 1 && f(0) == 2;
+procedure P (x : int) { assert [other]: x == 3; assert [usesF]: f(0) == 1; };
+#end
+
+/--
+info: stop: other ✅ pass, usesF ✅ pass
+stop, incremental: other ✅ pass, usesF ✅ pass
+stop, incremental lazy: other ✅ pass, usesF ✅ pass
+-/
+#guard_msgs in
+#eval printRuns contraFirst
+  ([("stop", false, false), ("stop, incremental", true, true),
+    ("stop, incremental lazy", true, false)].map fun (label, incremental, exact) =>
+    (label, { VerifyOptions.quiet with removeIrrelevantAxioms := .Aggressive,
+                                       stopOnFirstError := true, incremental,
+                                       exactPruning := exact }))
+
+/-! Under `--stop-on-first-error` with aggressive pruning, the run goes on past a goal its second
+query proves and stops at the first goal it does not: `cOne` drops `dDef`, which proves it, and
+`cTwo` is refuted with every axiom, so `dZero` is not checked. Under `--incremental` too.
+With two workers the run stops at `cTwo` too, though `dZero` may already have been asked by
+then. -/
+
+private def stopAfterSecondQuery :=
+#strata
+program Core;
+function c() : int;
+function d() : int;
+axiom [cDef]: int.add(d, 1) == c;
+axiom [dDef]: d == 0;
+procedure P () { assert [cOne]: c == 1; assert [cTwo]: c == 2; assert [dZero]: d == 0; };
+#end
+
+/--
+info: 1: cOne ✅ pass, cTwo ❌ fail, dZero ❓ not checked: the run stopped after cTwo
+2: cOne ✅ pass, cTwo ❌ fail
+1, incremental: cOne ✅ pass, cTwo ❌ fail, dZero ❓ not checked: the run stopped after cTwo
+1, incremental lazy: cOne ✅ pass, cTwo ❌ fail, dZero ❓ not checked: the run stopped after cTwo
+-/
+#guard_msgs in
+#eval printRuns stopAfterSecondQuery
+  ([("1", 1, false, false), ("2", 2, false, false), ("1, incremental", 1, true, true),
+    ("1, incremental lazy", 1, true, false)].map fun (label, workers, incremental, exact) =>
+    (label,
+     { VerifyOptions.quiet with removeIrrelevantAxioms := .Aggressive, stopOnFirstError := true,
+                                parallelWorkers := workers, incremental, exactPruning := exact }))
+  -- With two workers, `dZero` may be asked before the run stops.
+  (take := fun label => if label == "2" then 2 else 3)
 
 /-! The Lean export states each goal's own query, whatever else its session holds. `usesF`
 brings a contradiction (an axiom, or an axiom over an interpreted function) that the pruning of
@@ -2971,10 +3188,10 @@ run_elab do
           throw <| IO.userError s!"scope {repr scope}: {event.label} is not exported with the \
             answer to its validity check"
 
-/-! A literal SMT-LIB cannot spell (`parseOutsideAlphabet` puts it in place of `"ab"`), which
-common-subexpression elimination hoists above the goals of an unrelated procedure, fails only the
-goal that uses it: the two goals of the other procedure leave the definition out and are proved,
-as on the per-obligation path. -/
+/-! A term SMT-LIB cannot encode (a `re.loop` whose bound is the variable `k`, as SMT-LIB takes
+its bounds as indices), which common-subexpression elimination hoists above the goals of an
+unrelated procedure, fails only the goal that uses it: the two goals of the other procedure leave
+the definition out and are proved, as on the per-obligation path. -/
 
 private def cseHoistedLiteral :=
 #strata
@@ -2982,8 +3199,9 @@ program Core;
 function f (s : string) : int;
 procedure Unsupported()
 {
-  assume [h1]: f("ab") == 1;
-  assume [h2]: f("ab") == 1;
+  var k : int;
+  assume [h1]: str.in.re("ab", re.loop(re.allchar(), k, 2));
+  assume [h2]: str.in.re("ab", re.loop(re.allchar(), k, 2));
   assert [cse_unsupported]: false;
 };
 procedure Unrelated()
@@ -2996,14 +3214,14 @@ procedure Unrelated()
 
 /--
 info: Parse errors:
-  4:19: U+E0001 is outside the SMT-LIB string alphabet, which stops below 0x30000
+  5:27: U+E0001 is outside the SMT-LIB string alphabet, which stops below 0x30000
 -/
 #guard_msgs in
 #eval do IO.print (← Core.Tests.outsideAlphabetParseErrors cseHoistedLiteral)
 
 /-- info: cseHoistedLiteral: agree on 3 -/
 #guard_msgs in
-#eval bothWays "cseHoistedLiteral" (parseOutsideAlphabet cseHoistedLiteral) VerifyOptions.quiet
+#eval bothWays "cseHoistedLiteral" (parse cseHoistedLiteral) VerifyOptions.quiet
 
 /-! With every goal walked, `cse_unrelated` and `cse_unrelated_too` are checked on a solver that
 walks the node the literal was hoisted to, so they agree with the per-obligation path only if they
@@ -3011,7 +3229,7 @@ leave the definition holding it out. -/
 
 /-- info: cseHoistedLiteral walked: agree on 3 -/
 #guard_msgs in
-#eval bothWays "cseHoistedLiteral walked" (parseOutsideAlphabet cseHoistedLiteral)
+#eval bothWays "cseHoistedLiteral walked" (parse cseHoistedLiteral)
   VerifyOptions.quiet
   (walkAll := true)
 
@@ -3235,26 +3453,26 @@ walked big: [$__sym0_x_0]
 
 /-! ### A goal the solver cannot be told fails alone, inside the walk
 
-`bad` and `good` sit on one node of one session, so the walk itself meets the literal SMT-LIB
-cannot spell, not the per-obligation discharge a session of one would go to. `bad` reports the
+`bad` and `good` sit on one node of one session, so the walk itself meets the term SMT-LIB
+cannot encode (a `re.loop` whose bound is the variable `x`), not the per-obligation discharge a
+session of one would go to. `bad` reports the
 encoding error, and `good`, checked after it on the same session, is still proved. -/
 
 private def badNextToGood :=
 #strata
 program Core;
-function f (s : string) : int;
 procedure P()
 {
   var x : int;
   assume [pos]: int.gt(x, 0);
-  assert [bad]: f("ab") == x;
+  assert [bad]: str.in.re("ab", re.loop(re.allchar(), x, 2));
   assert [good]: int.ge(x, 1);
 };
 #end
 
 /--
 info: Parse errors:
-  6:20: U+E0001 is outside the SMT-LIB string alphabet, which stops below 0x30000
+  5:28: U+E0001 is outside the SMT-LIB string alphabet, which stops below 0x30000
 -/
 #guard_msgs in
 #eval do IO.print (← Core.Tests.outsideAlphabetParseErrors badNextToGood)
@@ -3265,7 +3483,7 @@ good: proved
 -/
 #guard_msgs in
 #eval show IO Unit from do
-  match ← Core.IncrementalSolve.verifyProgram (parseOutsideAlphabet badNextToGood) 1 with
+  match ← Core.IncrementalSolve.verifyProgram (parse badNextToGood) 1 with
   | .ok (results, _, _) =>
     for r in results do IO.println s!"{r.obligation.label}: {Core.IncrementalSolve.verdictOf r}"
   | .error e => IO.println s!"error: {e}"
@@ -3473,6 +3691,45 @@ private def nameOf : Strata.SMT.Term → String
     return (Strata.SMT.Term.bool true, [])
   let y ← s.declareNew "y" .int
   return s!"inside the quantifier: {← inner.get}, after it: {nameOf y}"
+
+/-! ### A goal sent alone is reported with its own obligation
+
+A session of one goal is sent through the per-obligation discharge, which sends the obligation
+without the definitions the goal does not read (`z` below, for `a`). The result is stored with
+the goal's obligation all the same, assumptions included: the one a walked session reports for
+it. -/
+
+private def unusedDefinition :=
+#strata
+program Core;
+function f (x : int) : int;
+procedure P(x : int) {
+  var y : int := f(x);
+  var z : int := f(0);
+  assert [a]: y == f(x);
+};
+procedure Q(x : int) {
+  var y : int := f(x);
+  assert [b]: f(x) == y;
+};
+#end
+
+/-- info: a: same obligation as walked
+b: same obligation as walked
+one-shot goals: 2 -/
+#guard_msgs in
+#eval show IO Unit from do
+  let run (sendAlone : Bool) := do
+    match ← ((Core.IncrementalSolve.coreSMTSolver 2 (sendAlone := sendAlone))
+        Core.Factory (parse unusedDefinition)).toIO' with
+    | .ok r => pure r
+    | .error e => throw (IO.userError s!"{e.format none}")
+  let (alone, stats) ← run true
+  let (walked, _) ← run false
+  for (a, w) in alone.zip walked do
+    let same := if a.obligation == w.obligation then "same obligation as walked" else "differs"
+    IO.println s!"{a.obligation.label}: {same}"
+  IO.println s!"one-shot goals: {stats.get "incremental.sentAlone"}"
 
 end Core.IncrementalSolve.Tests
 end

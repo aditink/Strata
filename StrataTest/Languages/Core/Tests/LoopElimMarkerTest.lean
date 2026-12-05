@@ -754,6 +754,22 @@ procedure P (x : int)
 #guard_msgs in
 #eval printMarkerVerdicts userCallElimLabelPgm
 
+/-- A written `assume` labelled with the prefix of call elimination's precondition assumptions,
+    whose conditions precondition elimination does not check. -/
+def userCallElimPreLabelPgm :=
+#strata
+program Core;
+procedure P (x : int)
+{
+  assume [$__callElimPre_user]: true;
+  assert [x_pos]: int.gt(x, 0);
+};
+#end
+
+/-- error: ❌ The label "$__callElimPre_user" starts with "$__callElimPre_", which call elimination reserves for its precondition assumptions. -/
+#guard_msgs in
+#eval printMarkerVerdicts userCallElimPreLabelPgm
+
 /-- A precondition labelled with the prefix of the insertion of loop invariant checks. -/
 def userInvPrefixRequiresPgm :=
 #strata
@@ -893,10 +909,12 @@ procedure P (x : int)
 };
 #end
 
-/-- info: symbolic: insertLoopInvAssert_entry_invariant_loop_0_0_i_nn proved, insertLoopInvAssert_arbitrary_iter_maintain_invariant_loop_0_0_i_nn proved, x_pos unknown
-wp: insertLoopInvAssert_entry_invariant_loop_0_0_i_nn proved, insertLoopInvAssert_arbitrary_iter_maintain_invariant_loop_0_0_i_nn proved, x_pos unknown
-symexec: insertLoopInvAssert_entry_invariant_loop_0_0_i_nn proved, insertLoopInvAssert_arbitrary_iter_maintain_invariant_loop_0_0_i_nn proved, x_pos unknown
-per-path: insertLoopInvAssert_entry_invariant_loop_0_0_i_nn proved, insertLoopInvAssert_arbitrary_iter_maintain_invariant_loop_0_0_i_nn proved, x_pos unknown -/
+/--
+info: symbolic: insertLoopInvAssert_invariant_loop_0_0_i_nn proved, x_pos unknown
+wp: insertLoopInvAssert_invariant_loop_0_0_i_nn proved, x_pos unknown
+symexec: insertLoopInvAssert_invariant_loop_0_0_i_nn proved, x_pos unknown
+per-path: insertLoopInvAssert_invariant_loop_0_0_i_nn proved, x_pos unknown
+-/
 #guard_msgs in
 #eval printMarkerVerdicts nondetInvariantPgm
 

@@ -154,7 +154,15 @@ def defaultValue (prog : UnorderedProgram) (_f : LFactory) (ty : Core.Expression
   | .forAll [] (.tcons "int" []) => some (.const Core.valueLoc (.intConst 0) : Core.Expression.Expr)
   | .forAll [] (.tcons "bool" []) => some (.const Core.valueLoc (.boolConst false) : Core.Expression.Expr)
   | .forAll [] (.tcons "string" []) =>
-    some (.const Core.valueLoc (.strConst Strata.SmtStr.empty) : Core.Expression.Expr)
+    some (.const Core.valueLoc (.strConst .smt Strata.SmtStr.empty) : Core.Expression.Expr)
+  | .forAll [] (.tcons "cpString" []) =>
+    some (.const Core.valueLoc (.strConst .codePoints (Strata.Str.StrOf.empty _)) : Core.Expression.Expr)
+  | .forAll [] (.tcons "u16String" []) =>
+    some (.const Core.valueLoc (.strConst .units (Strata.Str.StrOf.empty _)) : Core.Expression.Expr)
+  | .forAll [] (.tcons "u8String" []) =>
+    some (.const Core.valueLoc (.strConst .bytes (Strata.Str.StrOf.empty _)) : Core.Expression.Expr)
+  | .forAll [] (.tcons "u32String" []) =>
+    some (.const Core.valueLoc (.strConst .units32 (Strata.Str.StrOf.empty _)) : Core.Expression.Expr)
   | .forAll [] (.tcons "real" []) => some (.const Core.valueLoc (.rationalConst 0) : Core.Expression.Expr)
   | .forAll [] (.bitvec n) => some (.const Core.valueLoc (.bitvecConst n 0) : Core.Expression.Expr)
   | t@(.forAll [] (.tcons n [])) =>
@@ -232,6 +240,11 @@ precondition a `Default` one. -/
 @[expose] def preAttr (pre : Precondition) : Imperative.CheckAttr :=
   if pre.free then .Free else .Default
 
+@[expose] def ensuresChecks (p : Procedure) : ListMap String (Imperative.Check CortexExpression) :=
+  ListMap.ofList ((p.ensures.zip (postconditionLabels (p.ensures.map (·.label)))).map fun (post, label) =>
+    (label, ({ expr := post.cond, md := post.md, attr := if post.free then .Free else .Default }
+      : Imperative.Check CortexExpression)))
+
 @[expose] def calleeTable (prog : UnorderedProgram) (n : String) : Option IProcedure :=
   (prog.findProcedure? n).map fun p =>
     let body := (p.body.getD { cfg := { entry := "$none", blocks := [] }, handlers := [] }).cfg
@@ -250,7 +263,7 @@ precondition a `Default` one. -/
                     (stopSummary? pre.cond pre.md).isNone).map fun (pre, i) =>
                   (s!"requires_{i}", ({ expr := pre.cond, md := pre.md, attr := preAttr pre }
                     : Imperative.Check CortexExpression)))
-                postconditions := ListMap.ofList [] }
+                postconditions := ensuresChecks p }
       body := .cfg body false }
 
 @[expose] def locatedAt {α : Type} (md : MD) (x : m α) : m α :=
@@ -381,7 +394,18 @@ def startProc (prog : UnorderedProgram) (f : LFactory) (fuel : Nat) (p : Procedu
     let g := entryCfg prog body
     runCFG (stepper prog).toStore fuel (.atBlock g g.entry { store := σ₀, factory := f })
 
+def invariantsAsAsserts (b : Body) : Body :=
+  { b with
+    cfg := { b.cfg with blocks := b.cfg.blocks.map fun (l, blk) =>
+      let checks : List IRCmd := b.invariants.flatMap fun inv =>
+        if inv.header == l then
+          inv.invariants.zipIdx.map fun ((name, e), i) => .cmd (.assert name e (inv.mds.getD i .empty))
+        else []
+      (l, { blk with cmds := checks ++ blk.cmds }) }
+    invariants := [] }
+
 def lower (prog : UnorderedProgram) : Except String UnorderedProgram := do
+  let prog := prog.mapProcedures fun p => { p with body := p.body.map invariantsAsAsserts }
   let typed ← match ← runPasses (sharedPasses true ++ interpreterPasses) (.unordered prog) with
     | .unordered p => pure p
     | .ordered _ => throw "the shared passes gave an ordered program"

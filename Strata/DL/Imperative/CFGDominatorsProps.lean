@@ -20,9 +20,9 @@ of `b` lists the nodes that every walk from the root to `b` visits. Without the 
 `preds`, step 1 below fails: a parent can get a larger number than its child. Two corollaries
 close the proof debt of `CFGDominators.lean`, for a CFG with unique labels, where `predMap` lists
 exactly the predecessors under `succMap`: `dominates computeDominators a b = true` (through
-`dominatorsOfIdoms`, the chains as lists) holds exactly when every walk from the entry to `b`
-visits `a`; and `computePostIdoms`, the same fixpoint on the reversed graph from one added exit
-node, computes post-dominance.
+`dominatorsOfIdoms`, which numbers the dominator tree depth first) holds exactly when every
+walk from the entry to `b` visits `a`; and `computePostIdoms`, the same fixpoint on the
+reversed graph from one added exit node, computes post-dominance.
 
 The proof follows the run of the fixpoint. It cannot start from the final state alone, because
 the update leaves some wrong trees unchanged. Take root `0` and edges `0 → 1`, `1 → 2`, `1 → 1`,
@@ -50,6 +50,17 @@ Number the nodes by their position in the reverse postorder; the chain of `v` is
   reachable predecessor of each of its blocks other than the header, since its fuel suffices.
   The search's fuel is bounded with the measures of `Imperative.CFGProps` (`forIn_fuel`,
   `outLen`, `outLen_le`, `outLen_insert`, `lookup_toList`).
+* `candidate_spec`: a node's candidate parent is the nearest common ancestor of its current
+  parent and its mapped predecessors.
+* `retreats` (a definition): the number of retreating edges of a walk, those whose target is
+  numbered no higher than their source.
+* `rpoNum_getD`: the number map that `idomsFrom` builds gives each node its position in the
+  reverse postorder.
+* `WalkDominates`, `ComputeIdomsCorrectFor`, `ComputeIdomsCorrect` (definitions, unproved here):
+  dominance by walks; `computeIdoms` returns the reachable labels in reverse postorder with their
+  immediate dominators, for one CFG and for all CFGs.
+* `ComputeIdomsCorrectFor.of_targets`: the statement depends only on the entry and on each block's
+  label and branch targets (`succMapWith_map_targets`, `predMapWith_map_targets`).
 -/
 
 namespace Imperative
@@ -344,6 +355,213 @@ theorem naturalLoop_closed (preds : Std.HashMap String (List String))
     have hle := outLen_le List.length (fun n kv => n + kv.2.length) (fun _ _ => Nat.le_refl _)
       (Std.HashSet.emptyWithCapacity.insert h) preds.toList 1
     omega
+
+/-! ## A node's candidate -/
+
+section chains
+variable {idom : Std.HashMap String String} {root : String} {num : String → Nat}
+  {rpoNum : Std.HashMap String Nat} {fuel : Nat}
+
+/-- The candidate is the nearest common ancestor of the seed and of the mapped predecessors. -/
+theorem candidate_spec (h : TreeOK idom root num) (hnum : ∀ x, rpoNum.getD x 0 = num x)
+    (hfuel : ∀ x, idom.contains x = true → num x + 1 < fuel) :
+    ∀ (ps : List String) (start : Option String),
+      (∀ s, start = some s → idom.contains s = true) →
+      match Dom.candidate idom rpoNum fuel start ps with
+      | none => start = none ∧ ∀ p ∈ ps, idom.contains p = false
+      | some c => idom.contains c = true ∧ ∀ y, Anc idom root c y ↔
+          (∀ s, start = some s → Anc idom root s y) ∧
+          (∀ p ∈ ps, idom.contains p = true → Anc idom root p y) := by
+  intro ps
+  induction ps with
+  | nil =>
+    intro start hs
+    simp only [Dom.candidate, List.foldl_nil]
+    cases start with
+    | none => exact ⟨rfl, fun _ h => nomatch h⟩
+    | some s =>
+      exact ⟨hs s rfl, fun y => ⟨fun hy => ⟨fun s' e => by cases e; exact hy, fun _ h => nomatch h⟩,
+        fun hy => hy.1 s rfl⟩⟩
+  | cons p ps ih =>
+    intro start hs
+    simp only [Dom.candidate, List.foldl_cons] at ih ⊢
+    by_cases hp : idom.contains p = true
+    · simp only [hp, ↓reduceIte]
+      -- The accumulator becomes `p`, or the meet of the old one and `p`.
+      obtain ⟨acc', hacc'⟩ : ∃ a : Option String, a = some (Dom.meet idom rpoNum fuel start p) :=
+        ⟨_, rfl⟩
+      rw [← hacc']
+      have hs' : ∀ s, acc' = some s → idom.contains s = true := by
+        intro s e
+        rw [hacc'] at e
+        cases start with
+        | none => cases e; exact hp
+        | some cur => cases e; exact (idomIntersect_spec h hnum hfuel (hs cur rfl) hp).1
+      have hstart : ∀ y, (∀ s, acc' = some s → Anc idom root s y) ↔
+          (∀ s, start = some s → Anc idom root s y) ∧ Anc idom root p y := by
+        intro y
+        rw [hacc']
+        cases start with
+        | none => simp [Dom.meet]
+        | some cur =>
+          have := (idomIntersect_spec h hnum hfuel (hs cur rfl) hp).2 y
+          simp only [Dom.meet, Option.some.injEq, forall_eq', this]
+      have hih := ih acc' hs'
+      split
+      · rename_i heq
+        rw [heq] at hih
+        exact absurd hih.1 (by rw [hacc']; simp)
+      · rename_i c heq
+        rw [heq] at hih
+        refine ⟨hih.1, fun y => (hih.2 y).trans ?_⟩
+        rw [hstart]
+        constructor
+        · rintro ⟨⟨h1, h2⟩, h3⟩
+          exact ⟨h1, fun q hq hqc => by
+            rcases List.mem_cons.mp hq with rfl | hq
+            · exact h2
+            · exact h3 q hq hqc⟩
+        · rintro ⟨h1, h3⟩
+          exact ⟨⟨h1, h3 p List.mem_cons_self hp⟩,
+            fun q hq hqc => h3 q (List.mem_cons_of_mem _ hq) hqc⟩
+    · have hp' : idom.contains p = false := by simpa using hp
+      simp only [hp', Bool.false_eq_true, ↓reduceIte]
+      have hih := ih start hs
+      split
+      · rename_i heq
+        rw [heq] at hih
+        exact ⟨hih.1, fun q hq => by
+          rcases List.mem_cons.mp hq with rfl | hq
+          · exact hp'
+          · exact hih.2 q hq⟩
+      · rename_i c heq
+        rw [heq] at hih
+        refine ⟨hih.1, fun y => (hih.2 y).trans ⟨fun ⟨h1, h3⟩ => ⟨h1, fun q hq hqc => ?_⟩,
+          fun ⟨h1, h3⟩ => ⟨h1, fun q hq hqc => h3 q (List.mem_cons_of_mem _ hq) hqc⟩⟩⟩
+        rcases List.mem_cons.mp hq with rfl | hq
+        · rw [hp'] at hqc; cases hqc
+        · exact h3 q hq hqc
+
+/-! ## Walks and their retreating edges -/
+
+/-- The number of retreating edges of a walk listed last first: steps `u → w` with
+`num w ≤ num u`. -/
+@[expose] def retreats (num : String → Nat) : List String → Nat
+  | w :: u :: rest => (if num w ≤ num u then 1 else 0) + retreats num (u :: rest)
+  | _ => 0
+
+/-- Extending a walk by an edge adds one retreat or none. -/
+theorem retreats_step (num : String → Nat) {u v : String} {rest : List String} :
+    retreats num (v :: u :: rest) =
+      (if num v ≤ num u then 1 else 0) + retreats num (u :: rest) := rfl
+
+/-- A walk has fewer retreats than nodes. -/
+private theorem retreats_lt_length (num : String → Nat) : ∀ ls : List String, ls ≠ [] →
+    retreats num ls < ls.length
+  | [], h => absurd rfl h
+  | [_], _ => by simp [retreats]
+  | w :: u :: rest, _ => by
+    have hlt := retreats_lt_length num (u :: rest) (by simp)
+    simp only [retreats, List.length_cons] at hlt ⊢
+    split <;> omega
+
+/-! ## Reverse-postorder numbers -/
+
+/-- Folding inserts into a map leaves the lookup of a key that no inserted entry has unchanged. -/
+private theorem foldl_insert_getD {L : List (String × Nat)} {x : String}
+    (hx : ∀ e ∈ L, e.1 ≠ x) : ∀ (m : Std.HashMap String Nat),
+    (L.foldl (fun m (e : String × Nat) => m.insert e.1 e.2) m).getD x 0 = m.getD x 0 := by
+  induction L with
+  | nil => intro m; rfl
+  | cons e L ih =>
+    intro m
+    simp only [List.foldl_cons]
+    rw [ih (fun e' he' => hx e' (List.mem_cons_of_mem _ he')), Std.HashMap.getD_insert]
+    simp [hx e List.mem_cons_self]
+
+/-- The map that `idomsFrom` builds from `zipIdx` gives each node of a list without
+repeats its position. -/
+theorem rpoNum_getD : ∀ (L : List String) (k : Nat), L.Nodup → ∀ (m : Std.HashMap String Nat)
+    (x : String), x ∈ L →
+    ((L.zipIdx k).foldl (fun m (e : String × Nat) => m.insert e.1 e.2) m).getD x 0 =
+      k + L.idxOf x
+  | [], _, _, _, _, hx => nomatch hx
+  | a :: L, k, hnd, m, x, hx => by
+    simp only [List.zipIdx_cons, List.foldl_cons]
+    have hnd' := List.nodup_cons.mp hnd
+    by_cases hxa : x = a
+    · subst hxa
+      rw [foldl_insert_getD (fun e he => by
+        have hmem := (List.mem_zipIdx he).2.2
+        intro e'
+        exact hnd'.1 (by rw [← e', hmem]; exact List.getElem_mem _)),
+        Std.HashMap.getD_insert]
+      simp [List.idxOf_cons_self]
+    · rw [rpoNum_getD L (k + 1) hnd'.2 _ x ((List.mem_cons.mp hx).resolve_left hxa)]
+      rw [idxOf_cons_ne hxa]
+      omega
+
+end chains
+
+/-! ## The correctness statement of `computeIdoms` -/
+
+/-- `a` dominates `b` from `root` in the graph `succs`: every walk from `root` to `b` visits
+`a`. -/
+@[expose] def WalkDominates (succs : Std.HashMap String (List String)) (root a b : String) :
+    Prop :=
+  ∀ ls, Walk (Edge succs) root b ls → a ∈ ls
+
+/-- `computeIdoms` is correct for `cfg`, if its labels are unique and its entry is a label.
+Its first component is the reverse postorder from the entry: exactly the labels the entry reaches.
+Its second maps each of those labels to its immediate dominator: the chain of `b` (`Anc`) lists
+exactly the labels that dominate `b`; the entry maps to itself; every other label maps to one
+listed before it. Unproved; theorems that need it take it as a hypothesis. -/
+@[expose] def ComputeIdomsCorrectFor {P : PureExpr} {CmdT : Type}
+    (cfg : CFG String (DetBlock String CmdT P)) : Prop :=
+  cfg.labels.Nodup → cfg.entry ∈ cfg.labels →
+    cfg.computeIdoms.1 = reversePostorderFrom cfg.succMap [cfg.entry] ∧
+    (∀ b, b ∈ cfg.computeIdoms.1 ↔ b ∈ cfg.labels ∧ Reaches cfg.succMap cfg.entry b) ∧
+    (∀ x, cfg.computeIdoms.2.contains x = true ↔ x ∈ cfg.computeIdoms.1) ∧
+    (∀ b ∈ cfg.computeIdoms.1, ∀ a,
+      Anc cfg.computeIdoms.2 cfg.entry b a ↔ WalkDominates cfg.succMap cfg.entry a b) ∧
+    cfg.computeIdoms.2[cfg.entry]? = some cfg.entry ∧
+    (∀ x ∈ cfg.computeIdoms.1, x ≠ cfg.entry →
+      cfg.computeIdoms.2.getD x cfg.entry ∈ cfg.computeIdoms.1 ∧
+      cfg.computeIdoms.1.idxOf (cfg.computeIdoms.2.getD x cfg.entry) <
+        cfg.computeIdoms.1.idxOf x)
+
+/-- `computeIdoms` is correct (`ComputeIdomsCorrectFor`) for every CFG whose blocks have
+expressions `P` and commands `CmdT`. -/
+@[expose] def ComputeIdomsCorrect (P : PureExpr) (CmdT : Type) : Prop :=
+  ∀ cfg : CFG String (DetBlock String CmdT P), ComputeIdomsCorrectFor cfg
+
+/-- A successor map built from blocks depends only on each block's label and successors. -/
+theorem succMapWith_map_targets {B : Type} (s : B → List String) (bs : List (String × B)) :
+    succMapWith s bs = succMapWith id (bs.map fun p => (p.1, s p.2)) := by
+  simp only [succMapWith, List.foldl_map, id]
+
+/-- A predecessor map built from blocks depends only on each block's label and successors. -/
+theorem predMapWith_map_targets {B : Type} (s : B → List String) (bs : List (String × B)) :
+    predMapWith s bs = predMapWith id (bs.map fun p => (p.1, s p.2)) := by
+  simp only [predMapWith, List.forIn_map, id]
+
+/-- `ComputeIdomsCorrectFor` carries over between two CFGs with the same entry and the same
+block labels and branch targets, whatever their commands and expressions. -/
+theorem ComputeIdomsCorrectFor.of_targets {P P' : PureExpr} {CmdT CmdT' : Type}
+    {c : CFG String (DetBlock String CmdT P)} {c' : CFG String (DetBlock String CmdT' P')}
+    (h : ComputeIdomsCorrectFor c) (he : c.entry = c'.entry)
+    (hb : c.blocks.map (fun p => (p.1, p.2.transfer.targets)) =
+      c'.blocks.map (fun p => (p.1, p.2.transfer.targets))) : ComputeIdomsCorrectFor c' := by
+  have hl : c.labels = c'.labels := by
+    simpa [List.map_map, Function.comp_def, CFG.labels] using congrArg (List.map Prod.fst) hb
+  have hs : c.succMap = c'.succMap := by
+    rw [succMap, succMap, succMapWith_map_targets, succMapWith_map_targets (bs := c'.blocks), hb]
+  have hp : c.predMap = c'.predMap := by
+    rw [predMap, predMap, predMapWith_map_targets, predMapWith_map_targets (bs := c'.blocks), hb]
+  have hi : c.computeIdoms = c'.computeIdoms := by rw [computeIdoms, computeIdoms, hs, hp, he]
+  unfold ComputeIdomsCorrectFor at h ⊢
+  rw [← hl, ← hs, ← hi, ← he]
+  exact h
 
 end -- public section
 

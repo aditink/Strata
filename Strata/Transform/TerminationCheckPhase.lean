@@ -26,11 +26,15 @@ public section
     Its contract is proved, but for `typeAnnotated` (`termCheck_keeps`). -/
 def termCheckPipelinePhase : PipelinePhase where
   -- Its lemmas name the type parameters of a callee that a call does not determine with
-  -- `termTyVarPrefix`, and bind the type variables of abstracted calls with `abstractTyPrefix`.
-  -- Both are reserved type-variable prefixes (`Lambda.reservedNamePrefixes`), which type
-  -- checking renames away from the program's type parameters, so the pass only records them.
-  transform p := Transform.recordIdentPrefixes [TermCheck.termTyVarPrefix, abstractTyPrefix] p
-    (TermCheck.termCheck p)
+  -- `termTyVarPrefix`, apart from the program's names when the program may use it
+  -- (`Program.takenWithPrefix`); the prefix is recorded when the run added a lemma. They bind
+  -- the type variables of abstracted calls with `abstractTyPrefix`, apart from the type
+  -- variables in scope in each lemma (`Lemma.forallAbstractingCalls`), so the pass only records
+  -- it.
+  transform p := Transform.recordIdentPrefixes [abstractTyPrefix] p <|
+    Transform.withClaimedPrefixes "termCheck" [TermCheck.termTyVarPrefix] p
+      (fun free => TermCheck.termCheck p (p.takenWithPrefix (!free) TermCheck.termTyVarPrefix))
+      (recorded := fun changed _ => if changed then [TermCheck.termTyVarPrefix] else [])
   maintainsIdentPrefixes := true
   phase.name := "termCheck"
   requires := factSet![.typeAnnotated]
@@ -49,10 +53,12 @@ def termCheckPipelinePhase : PipelinePhase where
   -- they build, `TermCheckContractTests` checks it on the programs it runs, and a rank whose
   -- instance is unknown is annotated at the callee's declared type.
   unproved := factSet![.typeAnnotated]
+  phase.origin := some (generatedByMark TermCheck.generatedMark)
   preserves_ok := by
     intro f hf hu _ _ _ hp _ _ _ hrun
     obtain ⟨_, hrun₀, rfl⟩ := Transform.recordIdentPrefixes_run hrun
-    refine ProgramFact.holds_of_decls_eq ?_ (termCheck_keeps ?_ hrun₀ hp)
+    obtain ⟨_, _, _, _, hrun₁, -, rfl⟩ := Transform.withClaimedPrefixes_run hrun₀
+    refine ProgramFact.holds_of_decls_eq ?_ (termCheck_keeps ?_ hrun₁ hp)
     · rfl
     revert hf hu
     cases f <;> decide

@@ -23,6 +23,9 @@ import all Strata.DL.Imperative.Cmd
 import all Strata.DL.Imperative.Stmt
 import Std.Tactic.BVDecide.Normalize.BitVec
 import Strata.Languages.Core.IdentifiersProps
+import Strata.Languages.Core.StatementProps
+public import Strata.Languages.Core.InstExprTyping
+import Strata.DL.Lambda.LExprDenoteEvalProps
 
 public section
 
@@ -52,15 +55,19 @@ holds its value), beyond the remaining
   `EvalCommandContractE.call_unique_of_outputs_nil` gives the corresponding
   full-result guarantee when contract abstraction has no outputs to havoc.
   `CoreBodyExecE.singleton_cmd` is the converse of the singleton inversion: a command that
-  runs without events makes a finished run of a one-command body.
+  runs makes a finished run of a one-command body, emitting the command's events.
 - `assertBodyE_preserves_store` and `setBodyE_frame`: one-command procedure
   bodies establish exact store preservation or an output write frame.
+- `evalCommandE_keeps_of_not_modified` and `stmts_run_keeps_of_not_modified`: a command, and a
+  finished run of statements, keep the value of a variable they do not modify.
 - Event-trace store-domain results:
   `evalCommandE_preserves_none_of_not_def`, `evalCommandE_preserves_isSome`,
   `evalCommandE_storeWellDefined`, `core_stmts_preserves_isSomeE`,
   `core_stmt_run_terminal_preserves_none_of_not_definedVars_trueE`, and
   `core_stmt_run_terminal_store_isSome_eqE` provide the corresponding
   guarantees for `EvalCommandE` / `StepStmtStarE` runs.
+- `evalCommandE_frame`: an `EvalCommandE` step leaves every variable the command neither
+  modifies nor declares.
 - Event-trace typed-slot results: `evalCommandE_preserves_typedAt` (a `call`
   writes back values of the types the caller variables held),
   `core_stmt_preserves_typedAtE` / `core_stmts_preserves_typedAtE` (a run keeps a
@@ -69,6 +76,18 @@ holds its value), beyond the remaining
   definitions).
 - `stmt_run_to_singleton_runE` / `singleton_run_to_stmt_runE`: a run of a
   statement and a run of the one-element list holding it emit the same traces.
+- Runs of command lists (`Imperative.CmdsRun` at `EvalCommandE`): `cmdsRun_stmts` (a run of the
+  statements the commands start), `cmdsRun_preserves_none`, `cmdsRun_wellFormed`, and runs of
+  assumptions, each possibly preceded by an assertion of the same expression
+  (`cmdsRun_assumes`, `cmdsRun_assertAssumes`).
+- The commands and stores of a configuration (`cfgCmds`, `cfgStores`): a step runs only
+  commands its configuration may run (`step_cfgCmds`), and the operative store is among the
+  stores of a configuration (`cfgStores_getEnv`).
+- Stores conforming to a monotype typing (`StoreConforms`): along a run of a body whose `init`s
+  declare their variables at their types (`Statements.InitsUniform`), every store conforms
+  (`storeConforms_star`); a conforming store holds only values (`StoreConforms.wellFormed`) and
+  evaluates an expression whose annotations agree with the typing to a value of its type
+  (`StoreConforms.valueOfTy_of_eval`).
 -/
 
 namespace Core
@@ -119,8 +138,11 @@ theorem EvalCommandE.cmd_sem
     (h : Imperative.EvalCmdE (P := Expression) fac σ c σ' emitted) :
     EvalCommandE π fac σ (.cmd c) σ' emitted := EvalCmdExtE.cmd_sem h
 
-/-- Call step of Core's event command relation, stated with Core's `CallEntry` /
-    `CallExit` / `defaultAssertEvents`. -/
+/-- Call step of Core's event command relation, stated with Core's `CallEntry` and `CallExit`:
+    a call to a callee whose body runs emits its precondition events at the entry frame (each
+    non-free precondition asserted at the call site, then every precondition assumed), the
+    body's events, then its postcondition events at the final frame (each non-free
+    postcondition asserted, then every postcondition assumed at the call site). -/
 theorem EvalCommandE.call_sem
     {π : String → Option Procedure}
     {σ : CoreStore} {n : String} {p : Procedure} {callArgs : List (CallArg Expression)}
@@ -133,9 +155,9 @@ theorem EvalCommandE.call_sem
     (hbody : CoreBodyExecE π p.body ⟨σAO, fac⟩ σ_final bodyEvents)
     (hexit : CallExit fac σ p callArgs σ_final σ') :
     EvalCommandE π fac σ (.call n tyArgs callArgs md) σ'
-      (defaultAssertEvents fac σAO (Imperative.Calls.checksAtCall md p.spec.preconditions) ++
+      (Calls.preconditionEvents fac σAO md p.spec.preconditions ++
         bodyEvents ++
-        defaultAssertEvents fac σ_final p.spec.postconditions) :=
+        Calls.postconditionEvents fac σ_final md p.spec.postconditions) :=
   EvalCmdExtE.call_sem hπ hno hentry hbody hexit
 
 /-- Structured-body run of Core's event body relation. -/
@@ -167,8 +189,11 @@ theorem EvalCommandContractE.cmd_sem {π : String → Option Procedure}
     (h : EvalCmdE (P := Expression) fac σ c σ' emitted) :
     EvalCommandContractE π fac σ (.cmd c) σ' emitted := EvalCmdExtContractE.cmd_sem h
 
-/-- Call step of Core's event contract relation, stated with Core's `CallEntry` /
-`HavocVars` / `CallExit` / `defaultAssertEvents` / `assumeEvents`. -/
+/-- Call step of Core's event contract relation, stated with Core's `CallEntry`, `HavocVars`
+and `CallExit`: a call emits its precondition events at the entry frame (each non-free
+precondition asserted at the call site, then every precondition assumed), havocs the output
+formals, and assumes every postcondition, with the call site as its provenance, at the
+post-havoc frame. -/
 theorem EvalCommandContractE.call_sem {π : String → Option Procedure}
     {σ σO : CoreStore} {n : String} {p : Procedure} {callArgs : List (CallArg Expression)}
     {tyArgs : Option (List Expression.Ty)}
@@ -178,8 +203,8 @@ theorem EvalCommandContractE.call_sem {π : String → Option Procedure}
     (hhavoc : HavocVars fac σAO (ListMap.keys p.header.outputs) σO)
     (hexit : CallExit fac σ p callArgs σO σ') :
     EvalCommandContractE π fac σ (.call n tyArgs callArgs md) σ'
-      (defaultAssertEvents fac σAO (Imperative.Calls.checksAtCall md p.spec.preconditions) ++
-        assumeEvents fac σO p.spec.postconditions) :=
+      (Calls.preconditionEvents fac σAO md p.spec.preconditions ++
+        assumeEvents fac σO (Calls.checksAtCall md p.spec.postconditions)) :=
   EvalCmdExtContractE.call_sem hπ hentry hhavoc hexit
 
 /-- The saved starting value of an in-out parameter, in a store extended with `old` snapshots,
@@ -709,19 +734,23 @@ theorem CoreBodyExecE.singleton_cmd_invert
           · simp at hc
           · simp at hc
 
-/-- A command that runs from `σ` to `σ'` without events, as the one statement of a structured
-    procedure body, makes a finished run of the body that ends in `σ'` projected through `σ`. -/
+/-- A command that runs from `σ` to `σ'`, emitting `emitted`, as the one statement of a
+    structured procedure body, makes a finished run of the body that ends in `σ'` projected
+    through `σ`, emitting `emitted`. -/
 theorem CoreBodyExecE.singleton_cmd {π : String → Option Procedure}
     {fac : Expression.Factory} {σ σ' : CoreStore} {cmd : Command}
-    (h : EvalCommandE π fac σ cmd σ' []) :
-    CoreBodyExecE π (.structured [.cmd cmd] opq) ⟨σ, fac⟩ (projectStore σ σ') [] := by
-  refine CoreBodyExecE.structured (ρ' := ⟨projectStore σ σ', fac⟩) ?_
-  refine .step _ [] _ [] _ .step_block ?_
-  refine .step _ [] _ [] _ (.step_block_body .step_stmts_cons) ?_
-  refine .step _ [] _ [] _ (.step_block_body (.step_seq_inner (.step_cmd h))) ?_
-  refine .step _ [] _ [] _ (.step_block_body .step_seq_done) ?_
-  refine .step _ [] _ [] _ (.step_block_body .step_stmts_nil) ?_
-  exact .step _ [] _ [] _ .step_block_done (.refl _)
+    {emitted : Trace Expression} (h : EvalCommandE π fac σ cmd σ' emitted) :
+    CoreBodyExecE π (.structured [.cmd cmd] opq) ⟨σ, fac⟩ (projectStore σ σ') emitted := by
+  have hrun : CoreStepStarE π (.stmt (Stmt.block "" [.cmd cmd] #[]) ⟨σ, fac⟩)
+      ([] ++ ([] ++ (emitted ++ ([] ++ ([] ++ ([] ++ []))))))
+      (.terminal ⟨projectStore σ σ', fac⟩) :=
+    .step _ _ _ _ _ .step_block (.step _ _ _ _ _ (.step_block_body .step_stmts_cons)
+      (.step _ _ _ _ _ (.step_block_body (.step_seq_inner (.step_cmd h)))
+      (.step _ _ _ _ _ (.step_block_body .step_seq_done)
+      (.step _ _ _ _ _ (.step_block_body .step_stmts_nil)
+      (.step _ _ _ _ _ .step_block_done (.refl _))))))
+  simp only [List.nil_append, List.append_nil] at hrun
+  exact CoreBodyExecE.structured hrun
 
 /-- An event-producing call to a procedure that is not abstract has a unique store and trace
 when every execution of its selected body has a unique store, factory, and trace. -/
@@ -1366,6 +1395,79 @@ theorem HavocVarsDefined {P : PureExpr} [HasVal P] {f : P.Factory} {σ σ' : Sem
   | update_some Hup Hval Hhav ih =>
     exact isDefinedCons (HavocVarsDefMonotone (UpdateStateDefined Hup) Hhav) ih
 
+/-- A havoc changes only the variables it havocs. -/
+theorem HavocVars.eq_of_not_mem {P : PureExpr} [HasVal P] {fac : P.Factory}
+    {σ σ' : SemanticStore P} {xs : List P.Ident} (h : HavocVars fac σ xs σ') :
+    ∀ y, y ∉ xs → σ' y = σ y := by
+  induction h with
+  | update_none => exact fun _ _ => rfl
+  | update_some hup _ _ ih =>
+    intro y hy
+    simp only [List.mem_cons, not_or] at hy
+    obtain ⟨_, _, hfr⟩ := hup
+    rw [ih y hy.2, hfr y (Ne.symm hy.1)]
+
+/-- A havoc keeps every variable bound. -/
+theorem HavocVars.isSome {P : PureExpr} [HasVal P] {fac : P.Factory}
+    {σ σ' : SemanticStore P} {xs : List P.Ident} (h : HavocVars fac σ xs σ') :
+    ∀ y, (σ y).isSome → (σ' y).isSome := by
+  induction h with
+  | update_none => exact fun _ h => h
+  | @update_some σ₀ x v σ₁ _ _ _ hup _ _ ih =>
+    intro y hy
+    obtain ⟨_, hx, hfr⟩ := hup
+    apply ih
+    by_cases hyx : x = y
+    · subst hyx; rw [hx]; rfl
+    · rw [hfr y hyx]; exact hy
+
+/-- A havoc keeps a store holding only values. -/
+theorem HavocVars.wellFormedStore {P : PureExpr} [HasVal P] [LawfulHasVal P] {fac : P.Factory}
+    {σ σ' : SemanticStore P} {xs : List P.Ident} (h : HavocVars fac σ xs σ')
+    (hσ : WellFormedStore σ fac) :
+    WellFormedStore σ' fac := by
+  induction h with
+  | update_none => exact hσ
+  | @update_some σ₀ x v σ₁ _ _ _ hup hst _ ih =>
+    refine ih fun y w hy => ?_
+    obtain ⟨_, hx, hfr⟩ := hup
+    by_cases hyx : x = y
+    · subst hyx
+      obtain ⟨_, _, _, _, hv⟩ := hst
+      rw [hx] at hy
+      cases hy
+      exact LawfulHasVal.valueOfTy_isVal _ _ _ hv
+    · rw [hfr y hyx] at hy
+      exact hσ y w hy
+
+/-- Havocking `xs` can reach any store that differs from `σ` only at `xs`, where it holds values
+    of the types of the values `σ` holds. -/
+theorem HavocVars.of_agree {P : PureExpr} [HasVal P] [DecidableEq P.Ident] {f : P.Factory} :
+    ∀ (xs : List P.Ident) {σ σ' : SemanticStore P},
+      (∀ y, y ∉ xs → σ' y = σ y) →
+      (∀ x ∈ xs, ∃ v, σ' x = some v ∧ HasVal.valueOfStoredTy (P := P) f σ x v) →
+      HavocVars f σ xs σ'
+  | [], σ, σ', hfr, _ => by
+    have : σ' = σ := funext fun y => hfr y (by simp)
+    subst this
+    exact .update_none
+  | x :: xs, σ, σ', hfr, hty => by
+    obtain ⟨v, hv, prev, ty, hprev, hpt, hvt⟩ := hty x (.head _)
+    let τ : SemanticStore P := fun y => if y = x then σ' y else σ y
+    refine .update_some (σ' := τ) (v := v) (.update hprev (by simp [τ, hv])
+      fun y hxy => by simp [τ, Ne.symm hxy]) ⟨prev, ty, hprev, hpt, hvt⟩
+      (HavocVars.of_agree xs (fun y hy => ?_) fun x' hx' => ?_)
+    · by_cases hyx : y = x
+      · simp [τ, hyx]
+      · simp only [τ, hyx, ↓reduceIte]
+        exact hfr y (by simp [hyx, hy])
+    · obtain ⟨v', hv', prev', ty', hprev', hpt', hvt'⟩ := hty x' (.tail _ hx')
+      by_cases hx'x : x' = x
+      · subst hx'x
+        obtain rfl : v' = v := Option.some.inj (hv'.symm.trans hv)
+        exact ⟨v', hv', v', ty, by simp [τ, hv], hvt, hvt⟩
+      · exact ⟨v', hv', prev', ty', by simp [τ, hx'x, hprev'], hpt', hvt'⟩
+
 theorem UpdateStatesTouchVars : UpdateStates σ vars modvals σ' → TouchVars σ vars σ' := by
   intros H
   induction vars generalizing σ modvals
@@ -1836,6 +1938,63 @@ theorem evalCommandE_preserves_none_of_not_def
     obtain ⟨_, _, _, hupd, -⟩ := hexit
     exact UpdateStates_preserves_none hupd h_none
 
+/-- Writing back values to the variables `xs` keeps the value of a variable not among them. -/
+private theorem updateStates_keeps {σ σ' : SemanticStore Expression}
+    {xs : List Expression.Ident} {vs : List Expression.Val} {y : Expression.Ident}
+    {v : Expression.Val} (h : UpdateStates σ xs vs σ') (hy : y ∉ xs) (hv : σ y = some v) :
+    σ' y = some v := by
+  induction h with
+  | update_none => exact hv
+  | update_some hupd _ ih =>
+    cases hupd with
+    | update _ _ hoth =>
+      refine ih (fun h => hy (List.mem_cons_of_mem _ h)) ?_
+      rw [hoth y (fun hxy => hy (hxy ▸ List.mem_cons_self))]
+      exact hv
+
+/-- An `EvalCommandE` step keeps the value of a variable it does not modify: a declaration
+    needs an unbound target, and a call writes only its left-hand sides. -/
+theorem evalCommandE_keeps_of_not_modified
+    {f : Expression.Factory} {σ σ' : SemanticStore Expression} {c : Command}
+    {emitted : Imperative.Trace Expression} {y : Expression.Ident} {v : Expression.Val}
+    (h_eval : EvalCommandE π f σ c σ' emitted) (h_some : σ y = some v)
+    (h_not_mod : y ∉ HasVarsImp.modifiedVars (P := Expression) c) :
+    σ' y = some v := by
+  cases h_eval with
+  | cmd_sem h =>
+    cases h with
+    | eval_init _ hinit _ _ | eval_init_unconstrained hinit _ _ =>
+      cases hinit with
+      | init hnone _ hoth =>
+        rw [hoth y (fun hxy => by subst hxy; simp [hnone] at h_some)]
+        exact h_some
+    | eval_set _ hupd _ _ | eval_set_nondet hupd _ _ =>
+      cases hupd with
+      | update _ _ hoth =>
+        rw [hoth y (fun hxy => h_not_mod (by
+          subst hxy; simp [HasVarsImp.modifiedVars, CmdExt.modifiedVars, Cmd.modifiedVars]))]
+        exact h_some
+    | eval_assert | eval_assume | eval_cover => exact h_some
+  | call_sem _ _ _ _ hexit | call_abstract_sem _ _ _ _ hexit =>
+    unfold Calls.CallExit at hexit
+    obtain ⟨_, _, _, hupd, -⟩ := hexit
+    exact updateStates_keeps hupd
+      (by simpa [HasVarsImp.modifiedVars, CmdExt.modifiedVars] using h_not_mod) h_some
+
+/-- **A finished run keeps a variable its statements do not modify.** -/
+theorem stmts_run_keeps_of_not_modified {ss : List Statement}
+    {ρ ρ' : Imperative.Env Expression} {tr : Imperative.Trace Expression}
+    {y : Expression.Ident} {v : Expression.Val}
+    (h_run : Imperative.StepStmtStarE Expression (EvalCommandE π) (.stmts ss ρ) tr (.terminal ρ') ∨
+      ∃ l, Imperative.StepStmtStarE Expression (EvalCommandE π) (.stmts ss ρ) tr (.exiting l ρ'))
+    (h_some : ρ.store y = some v) (h_not_mod : y ∉ Imperative.Block.modifiedVars ss) :
+    ρ'.store y = some v := by
+  have h_cmd := fun {f σ σ' c emitted} (h : EvalCommandE π f σ c σ' emitted) =>
+    evalCommandE_keeps_of_not_modified π (y := y) (v := v) h
+  rcases h_run with h | ⟨_, h⟩
+  · exact Imperative.Config.varKept_star_ofE h_cmd h ⟨h_some, h_not_mod⟩
+  · exact Imperative.Config.varKept_star_ofE h_cmd h ⟨h_some, h_not_mod⟩
+
 /-! ### Event-trace store-domain characterization
 
 Store-domain lemmas for `StepStmtStarE` / `EvalCommandE` runs, needed to
@@ -2159,6 +2318,316 @@ theorem singleton_run_to_stmt_runE {s : Statement} {ρ : Imperative.Env Expressi
     · exact ⟨_, hi⟩
 
 end SingletonRuns
+
+/-- Updating a list of variables leaves every other variable. -/
+private theorem updateStates_get_of_not_mem {σ σ' : SemanticStore Expression}
+    {xs : List Expression.Ident}
+    {vs : List Expression.Val} (h : UpdateStates σ xs vs σ') {y : Expression.Ident}
+    (hy : y ∉ xs) : σ' y = σ y := by
+  induction h with
+  | update_none => rfl
+  | update_some hu _ ih =>
+    obtain ⟨_, _, hoth⟩ := hu
+    rw [ih (fun h => hy (List.mem_cons_of_mem _ h)), hoth _ (fun h => hy (h ▸ List.mem_cons_self))]
+
+/-- A command leaves every variable it neither modifies nor declares. -/
+theorem evalCommandE_frame {π : String → Option Procedure} {f : Expression.Factory}
+    {σ σ' : SemanticStore Expression} {c : Command} {e : Trace Expression}
+    (h : EvalCommandE π f σ c σ' e) {y : Expression.Ident} (hm : y ∉ Command.modifiedVars c)
+    (hd : y ∉ Command.definedVars c) : σ' y = σ y := by
+  cases h with
+  | cmd_sem h =>
+    cases h with
+    | eval_init _ hi | eval_init_unconstrained hi =>
+      obtain ⟨_, _, hoth⟩ := hi
+      exact hoth _ fun he => hd (he ▸ by simp [Command.definedVars, CmdExt.definedVars,
+        Cmd.definedVars])
+    | eval_set _ hu | eval_set_nondet hu =>
+      obtain ⟨_, _, hoth⟩ := hu
+      exact hoth _ fun he => hm (he ▸ by simp [Command.modifiedVars, CmdExt.modifiedVars,
+        Cmd.modifiedVars])
+    | eval_assert | eval_assume | eval_cover => rfl
+  | call_sem _ _ _ _ hexit | call_abstract_sem _ _ _ _ hexit =>
+    obtain ⟨_, _, _, hupd, -⟩ := hexit
+    exact updateStates_get_of_not_mem hupd
+      (by simpa [Command.modifiedVars, CmdExt.modifiedVars] using hm)
+
+/-! ## Runs of command lists
+
+A run of all of the commands `cs` is `Imperative.CmdsRun (EvalCommandE π) fac σ cs evs σ' []`. -/
+
+/-- A run of all of the commands `cs` is a run of the statement list they start, up to the
+    statements after them. -/
+theorem cmdsRun_stmts {π : String → Option Procedure} {fac : Expression.Factory}
+    {σ σ' : CoreStore} {cs : List Command} {evs : Trace Expression}
+    (h : Imperative.CmdsRun (EvalCommandE π) fac σ cs evs σ' []) (rest : Statements) :
+    StepStmtStarE Expression (EvalCommandE π) (.stmts (cs.map .cmd ++ rest) ⟨σ, fac⟩) evs
+      (.stmts rest ⟨σ', fac⟩) := by
+  generalize hr : ([] : List Command) = r at h
+  induction h with
+  | stop => subst hr; exact .refl _
+  | @step σ σ₁ σ₂ c cs _ e₁ e₂ hc _ ih =>
+    have h1 : StepStmtStarE Expression (EvalCommandE π) (.stmt (.cmd c) ⟨σ, fac⟩) e₁
+        (.terminal ⟨σ₁, fac⟩) := by
+      simpa using ReflTransTrace.step _ _ _ _ _ (StepStmtE.step_cmd (ρ := ⟨σ, fac⟩) hc)
+        (.refl _)
+    exact ReflTransTrace.trans _ (stmts_cons_stepE _ _ _ _ _ h1) (ih hr)
+
+/-- A run of a prefix of the commands `cs` keeps unbound a name none of them defines. -/
+theorem cmdsRun_preserves_none {π : String → Option Procedure} {fac : Expression.Factory}
+    {σ σ' : CoreStore} {cs rest : List Command} {evs : Trace Expression} {y : Expression.Ident}
+    (h : Imperative.CmdsRun (EvalCommandE π) fac σ cs evs σ' rest) (hy : σ y = none)
+    (hnd : y ∉ Block.definedVars (P := Expression) (C := Command) (cs.map .cmd) false) :
+    σ' y = none := by
+  induction h with
+  | stop => exact hy
+  | step hc _ ih =>
+    simp only [List.map_cons, Block.definedVars, List.mem_append, not_or] at hnd
+    exact ih (evalCommandE_preserves_none_of_not_def _ hc hy (by simpa using hnd.1)) hnd.2
+
+/-- A run of a prefix of the commands `cs` keeps a store holding only values. -/
+theorem cmdsRun_wellFormed {π : String → Option Procedure} {fac : Expression.Factory}
+    {σ σ' : CoreStore} {cs rest : List Command} {evs : Trace Expression}
+    (h : Imperative.CmdsRun (EvalCommandE π) fac σ cs evs σ' rest)
+    (hσ : WellFormedStore σ fac) : WellFormedStore σ' fac := by
+  induction h with
+  | stop => exact hσ
+  | step hc _ ih => exact ih (evalCommandE_storeWellDefined _ hc hσ)
+
+/-- A run of assumptions keeps the store and emits each assumption at it. -/
+theorem cmdsRun_assumes (π : String → Option Procedure) (fac : Expression.Factory) (τ : CoreStore)
+    {α : Type _} (f : α → Expression.Expr) (g : α → Imperative.MetaData Expression) :
+    ∀ {L : List α} {cs : List Command},
+      List.Rel₂ (fun a c => ∃ l, c = .cmd (.assume l (f a) (g a))) L cs →
+      ∃ evs, Imperative.CmdsRun (EvalCommandE π) fac τ cs evs τ [] ∧
+        List.Rel₂ (fun a (ev : Event Expression) =>
+          ∃ l, ev = .assume ⟨fac, τ, l, f a, g a⟩) L evs
+  | [], [], .nil => ⟨[], .stop τ [], .nil⟩
+  | a :: L, _ :: cs, .cons ⟨l, rfl⟩ hrest => by
+    obtain ⟨evs, hrun, hrel⟩ := cmdsRun_assumes π fac τ f g hrest
+    exact ⟨_ :: evs, Imperative.CmdsRun.step (EvalCmdExtE.cmd_sem .eval_assume) hrun,
+      .cons ⟨l, rfl⟩ hrel⟩
+
+/-- A run of assumptions, each preceded by an assertion of the same expression when `chk` holds of
+    its member, keeps the store and emits those assertions and assumptions at it. -/
+theorem cmdsRun_assertAssumes (π : String → Option Procedure) (fac : Expression.Factory)
+    (τ : CoreStore) {α : Type _} (chk : α → Prop) [DecidablePred chk] (f : α → Expression.Expr)
+    (g : α → Imperative.MetaData Expression) :
+    ∀ {L : List α} {css : List (List Command)},
+      List.Rel₂ (fun a cs => ∃ l l' m,
+        cs = (if chk a then [.cmd (.assert l (f a) (g a))] else []) ++
+          [.cmd (.assume l' (f a) m)]) L css →
+      ∃ evss : List (Trace Expression),
+        Imperative.CmdsRun (EvalCommandE π) fac τ css.flatten evss.flatten τ [] ∧
+        List.Rel₂ (fun a (evs : Trace Expression) => ∃ l l' m,
+          evs = (if chk a then [.assert ⟨fac, τ, l, f a, g a⟩] else []) ++
+            [.assume ⟨fac, τ, l', f a, m⟩]) L evss
+  | [], [], .nil => ⟨[], .stop τ [], .nil⟩
+  | a :: L, _ :: css, .cons ⟨l, l', m, rfl⟩ hrest => by
+    obtain ⟨evss, hrun, hrel⟩ := cmdsRun_assertAssumes π fac τ chk f g hrest
+    refine ⟨((if chk a then [.assert ⟨fac, τ, l, f a, g a⟩] else []) ++
+      [.assume ⟨fac, τ, l', f a, m⟩]) :: evss, ?_, .cons ⟨l, l', m, rfl⟩ hrel⟩
+    by_cases hc : chk a
+    · rw [ite_eq_left hc, ite_eq_left hc]
+      show Imperative.CmdsRun _ fac τ (_ :: _ :: css.flatten) ([_] ++ ([_] ++ evss.flatten)) τ []
+      exact Imperative.CmdsRun.step (EvalCmdExtE.cmd_sem .eval_assert)
+        (Imperative.CmdsRun.step (EvalCmdExtE.cmd_sem .eval_assume) hrun)
+    · rw [ite_eq_right hc, ite_eq_right hc]
+      show Imperative.CmdsRun _ fac τ (_ :: css.flatten) ([_] ++ evss.flatten) τ []
+      exact Imperative.CmdsRun.step (EvalCmdExtE.cmd_sem .eval_assume) hrun
+
+/-! ## The commands and stores of a configuration -/
+
+/-- The operative store of a configuration is among its stores. -/
+theorem cfgStores_getEnv {Q : CoreStore → Prop} :
+    ∀ {cfg : CoreConfig}, cfgStores Q cfg → Q cfg.getEnv.store
+  | .stmt _ _, h | .stmts _ _, h | .terminal _, h | .exiting _ _, h => h
+  | .block _ _ inner, h => cfgStores_getEnv (cfg := inner) h.2
+  | .seq inner _, h => cfgStores_getEnv (cfg := inner) h
+
+/-- A step runs only commands its configuration may run, and keeps none other. -/
+theorem step_cfgCmds {π : String → Option Procedure} {cfg cfg' : CoreConfig}
+    {e : Trace Expression} (h : StepStmtE Expression (EvalCommandE π) cfg e cfg') :
+    ∀ c ∈ cfgCmds cfg', c ∈ cfgCmds cfg := by
+  induction h with
+  | step_seq_inner _ ih =>
+    intro c hc
+    simp only [cfgCmds, List.mem_append] at hc ⊢
+    exact hc.imp_left (ih c)
+  | step_block_body _ ih => exact ih
+  | step_loop_enter _ | step_loop_nondet_enter =>
+    intro c hc
+    simp only [cfgCmds, stmtCmds, stmtsCmds, List.mem_append, List.append_nil,
+      or_self] at hc ⊢
+    exact hc
+  | step_ite_true _ | step_ite_nondet_true =>
+    intro c hc
+    simp only [cfgCmds, stmtCmds, List.mem_append] at hc ⊢
+    exact .inl hc
+  | step_ite_false _ | step_ite_nondet_false =>
+    intro c hc
+    simp only [cfgCmds, stmtCmds, List.mem_append] at hc ⊢
+    exact .inr hc
+  | step_stmts_cons =>
+    intro c hc
+    simpa [cfgCmds, stmtsCmds] using hc
+  | step_seq_done => intro c hc; simpa [cfgCmds] using hc
+  | step_block => intro c hc; simpa [cfgCmds, stmtCmds] using hc
+  | _ => intro c hc; simp [cfgCmds] at hc
+
+/-! ## Stores conforming to a uniform typing -/
+
+/-- A store whose bindings are among those of a conforming store conforms. -/
+theorem StoreConforms.project {fac : Expression.Factory}
+    {TyOf : Expression.Ident → Option Lambda.LMonoTy} {σp σ : CoreStore}
+    (h : StoreConforms fac TyOf σ) : StoreConforms fac TyOf (projectStore σp σ) := by
+  intro x v hx
+  simp only [projectStore] at hx
+  split at hx
+  · exact h x v hx
+  · cases hx
+
+/-- A command keeps the store conforming to `TyOf` when it declares its variable at its `TyOf`
+    type: a `set` and a call's write-back keep each variable at the type of its value, and
+    only an `init` binds a new variable. -/
+private theorem evalCommandE_storeConforms {π : String → Option Procedure}
+    {fac : Expression.Factory}
+    {TyOf : Expression.Ident → Option Lambda.LMonoTy} {σ σ' : CoreStore} {c : Command}
+    {evs : Trace Expression} (h : EvalCommandE π fac σ c σ' evs)
+    (hσ : StoreConforms fac TyOf σ) (hc : Command.InitUniform TyOf c) :
+    StoreConforms fac TyOf σ' := by
+  intro y v hy
+  cases hprev : σ y with
+  | some prev =>
+    obtain ⟨T, hT, hprevT⟩ := hσ y prev hprev
+    obtain ⟨v', hv', hv'T⟩ := evalCommandE_preserves_typedAt π h ⟨prev, hprev, hprevT⟩
+    obtain rfl : v' = v := Option.some.inj (hv'.symm.trans hy)
+    exact ⟨T, hT, hv'T⟩
+  | none =>
+    cases h with
+    | cmd_sem h =>
+      cases h with
+      | eval_init _ hinit hty _ | eval_init_unconstrained hinit hty _ =>
+        obtain ⟨-, hx, hother⟩ := hinit
+        rename_i x _ _ _ _
+        by_cases hxy : x = y
+        · subst hxy
+          obtain rfl : _ = v := Option.some.inj (hx.symm.trans hy)
+          obtain ⟨T, rfl, hT⟩ := hc
+          exact ⟨T, hT, hty⟩
+        · rw [hother y hxy, hprev] at hy; cases hy
+      | eval_set _ hupd _ _ | eval_set_nondet hupd _ _ =>
+        rw [UpdateState_preserves_none hupd hprev] at hy; cases hy
+      | eval_assert | eval_assume | eval_cover => rw [hprev] at hy; cases hy
+    | call_sem _ _ _ _ hexit | call_abstract_sem _ _ _ _ hexit =>
+      obtain ⟨_, _, _, hupd, _⟩ := hexit
+      rw [UpdateStates_preserves_none hupd hprev] at hy; cases hy
+
+/-- A step keeps every store of the configuration conforming to `TyOf`, when every `init` the
+    configuration may run declares its variable at its `TyOf` type. -/
+private theorem step_cfgStores {π : String → Option Procedure} {fac : Expression.Factory}
+    {TyOf : Expression.Ident → Option Lambda.LMonoTy} {cfg cfg' : CoreConfig}
+    {e : Trace Expression} (h : StepStmtE Expression (EvalCommandE π) cfg e cfg')
+    (hfac : cfg.getEnv.factory = fac) (hs : cfgStores (StoreConforms fac TyOf) cfg)
+    (hc : ∀ c ∈ cfgCmds cfg, Command.InitUniform TyOf c) :
+    cfgStores (StoreConforms fac TyOf) cfg' := by
+  induction h with
+  | step_cmd heval =>
+    subst hfac
+    exact evalCommandE_storeConforms heval hs (hc _ (by simp [cfgCmds, stmtCmds]))
+  | step_seq_inner _ ih =>
+    exact ih hfac hs fun c hc' => hc c (by simp [cfgCmds, hc'])
+  | step_block_body hinner ih =>
+    exact ⟨hs.1, ih hfac hs.2 hc⟩
+  | step_block_done | step_block_exit_match _ | step_block_exit_mismatch _ =>
+    exact hs.2.project
+  | _ => first | exact hs | exact ⟨hs, hs⟩
+
+/-- Along a run, the factory stays, every store of the configuration conforms to `TyOf`, and
+    the commands the configuration may run are among the starting configuration's, when those
+    declare their variables at their `TyOf` types. -/
+private theorem star_cfgStores {π : String → Option Procedure} {fac : Expression.Factory}
+    {TyOf : Expression.Ident → Option Lambda.LMonoTy} {cfg cfg' : CoreConfig}
+    {tr : Trace Expression} (h : StepStmtStarE Expression (EvalCommandE π) cfg tr cfg')
+    (hfac : cfg.getEnv.factory = fac) (hs : cfgStores (StoreConforms fac TyOf) cfg)
+    (hc : ∀ c ∈ cfgCmds cfg, Command.InitUniform TyOf c) :
+    cfg'.getEnv.factory = fac ∧ cfgStores (StoreConforms fac TyOf) cfg' ∧
+      ∀ c ∈ cfgCmds cfg', c ∈ cfgCmds cfg := by
+  induction h with
+  | refl => exact ⟨hfac, hs, fun _ h => h⟩
+  | step _ _ _ _ _ hstep _ ih =>
+    have hsub := step_cfgCmds hstep
+    obtain ⟨h1, h2, h3⟩ := ih ((stepE_preserves_factory hstep).symm.trans hfac)
+      (step_cfgStores hstep hfac hs hc) fun c hc' => hc c (hsub c hc')
+    exact ⟨h1, h2, fun c hc' => hsub c (h3 c hc')⟩
+
+/-- **Stores conform along runs.**  Every configuration a run of `ss` from `ρ₀` reaches has
+    `ρ₀`'s factory and only stores conforming to `TyOf`, and may run only commands of `ss`,
+    when `ρ₀`'s store conforms to `TyOf` and every `init` of `ss` declares its variable at its
+    `TyOf` type. -/
+theorem storeConforms_star {π : String → Option Procedure}
+    {TyOf : Expression.Ident → Option Lambda.LMonoTy} {ss : Statements}
+    {ρ₀ : Imperative.Env Expression} {tr : Trace Expression} {cfg : CoreConfig}
+    (h : StepStmtStarE Expression (EvalCommandE π) (.stmts ss ρ₀) tr cfg)
+    (hσ : StoreConforms ρ₀.factory TyOf ρ₀.store) (hinit : Statements.InitsUniform TyOf ss) :
+    cfg.getEnv.factory = ρ₀.factory ∧ cfgStores (StoreConforms ρ₀.factory TyOf) cfg ∧
+      ∀ c ∈ cfgCmds cfg, c ∈ stmtsCmds ss :=
+  star_cfgStores h rfl hσ hinit
+
+/-! ### Typings of conforming stores -/
+
+/-- A store conforming to `TyOf` holds only values. -/
+theorem StoreConforms.wellFormed {fac : Expression.Factory}
+    {TyOf : Expression.Ident → Option Lambda.LMonoTy} {σ : CoreStore}
+    (h : StoreConforms fac TyOf σ) : WellFormedStore σ fac := fun x v hx => by
+  obtain ⟨_, _, hv⟩ := h x v hx
+  exact hv.1
+
+/-- The typing `TyOf` gives, restricted to the variables a store conforming to it binds, is a
+    typing of the store. -/
+theorem StoreConforms.storeHasTyping_restrict {fac : Expression.Factory}
+    {TyOf : Expression.Ident → Option Lambda.LMonoTy} {σ : CoreStore}
+    (hσ : StoreConforms fac TyOf σ) :
+    StoreHasTyping fac σ (fun x => if (σ x).isSome then Expression.liftTy TyOf x else none) := by
+  intro x t hx
+  simp only at hx
+  split at hx
+  · rename_i hs
+    obtain ⟨w, hw⟩ := Option.isSome_iff_exists.mp hs
+    obtain ⟨T, hT, hwT⟩ := hσ x w hw
+    simp only [Expression.liftTy, hT, Option.map_some, Option.some.injEq] at hx
+    exact ⟨w, hw, hx ▸ hwT⟩
+  · cases hx
+
+/-- In a store conforming to `TyOf`, an expression whose annotations agree with `TyOf` and
+    which has type `ty` under them evaluates only to values of type `ty`. -/
+theorem StoreConforms.valueOfTy_of_eval {fac : Expression.Factory}
+    {TyOf : Expression.Ident → Option Lambda.LMonoTy} {σ : CoreStore} {e : Expression.Expr}
+    {ty : Expression.Ty} {v : Expression.Val} (hσ : StoreConforms fac TyOf σ)
+    (hev : Expression.eval fac σ e = some v)
+    (hann : (Expression.liftTy TyOf).annotates (HasFvars.getTypedFvars (P := Expression) e))
+    (he : Expression.HasType (Expression.annotationTyping e) e ty) :
+    HasVal.valueOfTy fac v ty := by
+  let Γ : VarTyping Expression := fun x => if (σ x).isSome then Expression.liftTy TyOf x else none
+  have hΓ : StoreHasTyping fac σ Γ := hσ.storeHasTyping_restrict
+  have hdef := Lambda.LExpr.denoteEval_defines hev
+  have hann' : Γ.annotates (HasFvars.getTypedFvars (P := Expression) e) := by
+    intro x t hx
+    have hx' : x ∈ Lambda.LExpr.LExpr.getVars e := by
+      simp only [HasFvars.getTypedFvars, Expression.typedFvars, List.mem_filterMap] at hx
+      obtain ⟨⟨x', τ?⟩, hm, hxt⟩ := hx
+      cases τ? with
+      | none => simp at hxt
+      | some τ =>
+        simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hxt
+        obtain ⟨rfl, -⟩ := hxt
+        exact Lambda.LExpr.mem_getVars_of_mem_freeVars hm
+    obtain ⟨w, hw, -⟩ := hdef x hx'
+    simp only [Γ, hw, Option.isSome_some, ite_true]
+    exact hann x t hx
+  obtain ⟨v', hv', hv'T⟩ := eval_of_annotates fac Γ σ e ty hΓ hann' he
+  obtain rfl : v' = v := Option.some.inj (hv'.symm.trans hev)
+  exact hv'T
 
 end Core
 

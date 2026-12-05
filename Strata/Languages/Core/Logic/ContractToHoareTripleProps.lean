@@ -8,6 +8,9 @@ module
 public import Strata.Languages.Core.Logic.ContractToHoareTriple
 import all Strata.Languages.Core.Logic.ContractToHoareTriple
 import Strata.Languages.Core.ProcedureProps
+import Strata.DL.Imperative.StmtCFGCallSemanticsProps
+import Strata.DL.Imperative.Logic.TraceInterpProps
+import Strata.Languages.Core.Logic.TraceInterpUsingDenoteProps
 
 /-! # Discharging a procedure's contract
 
@@ -37,13 +40,19 @@ procedure's contract decidable. The definitions being established live in
   (`Procedure.bodyTerminatesAndAssertsValid`), for either body kind.
 - `Procedure.checkAsPredicate_of_exprEq` — transfers the reading of a captured check to
   another clause with the same expression.
+- `Procedure.checkAsPredicate_restrictTo_iff` — a check over a factory extending `Fn` holds
+  exactly when it holds over `Fn` at the restriction of the runtime factory to `Fn`.
 - `assertionsValid_defaultAssertEvents` — turns non-`free` contract clauses that hold in
-  every world into a valid assertion-event trace.
+  every world into a valid assertion-event trace; `assertionsValid_preconditionEvents` and
+  `assertionsValid_postconditionEvents` do the same for a call's precondition and postcondition
+  events (`assertionsValid_assertThenAssumeEvents`).
 - `Procedure.inputAsPredicate_int`, `Procedure.outputAsPredicate_int` — an `int` input or
   output holds an integer at a well-formed entry satisfying the input or output typing;
   `Procedure.outputAsPredicate_of_no_outputs` — a procedure without outputs has its output
   typing everywhere; `Procedure.valueOfTy_of_valueHasType` — a value whose sort is a formal's
   type has that type.
+- `Procedure.oldInoutAsPredicate_of_callEntry` — the callee's entry frame of a call snapshots
+  each in-out formal under its `old` name.
 -/
 
 public section
@@ -67,33 +76,64 @@ theorem assertionsValid_defaultAssertEvents
         { factory := fac, store := σ, label := label, expr := check.expr,
           metadata := check.md }) :
     Trace.AssertionsValid Expression conditionInterp
-      (defaultAssertEvents fac σ checks) := by
-  have key : ∀ (l : List (CoreLabel × Procedure.Check)) (acc : Trace Expression),
-      (∀ (label : CoreLabel) (check : Procedure.Check),
-        (label, check) ∈ l → check.attr = Procedure.CheckAttr.Default →
-        ∀ world, conditionInterp.holds world
-          { factory := fac, store := σ, label := label, expr := check.expr,
-            metadata := check.md }) →
-      Trace.AssertionsValidFromP Expression conditionInterp (fun _ => True) acc
-        (l.filterMap fun lc =>
-          if lc.2.attr = Procedure.CheckAttr.Default then
-            some (Event.assert
-              { factory := fac, store := σ, label := lc.1, expr := lc.2.expr,
-                metadata := lc.2.md })
-          else none) := by
-    intro l
-    induction l with
-    | nil => intro acc _; exact True.intro
-    | cons lc rest ih =>
-      intro acc hl
-      simp only [List.filterMap_cons]
-      by_cases hattr : lc.2.attr = Procedure.CheckAttr.Default
-      · rw [ite_eq_left hattr]
-        exact ⟨fun _ world _ => hl lc.1 lc.2 List.mem_cons_self hattr world,
-          ih acc (fun label check hmem => hl label check (List.mem_cons_of_mem _ hmem))⟩
-      · rw [ite_eq_right hattr]
-        exact ih acc (fun label check hmem => hl label check (List.mem_cons_of_mem _ hmem))
-  exact key checks.toList [] h
+      (defaultAssertEvents fac σ checks) :=
+  Trace.AssertionsValidFrom.of_forall_assert_holds conditionInterp fun c hc => by
+    simp only [defaultAssertEvents, Calls.defaultAssertEvents, List.mem_filterMap] at hc
+    obtain ⟨⟨label, check⟩, hmem, he⟩ := hc
+    split at he
+    · cases he
+      exact h label check hmem ‹_›
+    · cases he
+
+/-- The assert-then-assume events of contract clauses are assertion-valid whenever every
+non-`free` clause, with its assertion's metadata, holds in every world. -/
+theorem assertionsValid_assertThenAssumeEvents
+    (conditionInterp : ConditionInterp Expression)
+    (fac : Expression.Factory) (σ : CoreStore)
+    (assertMd assumeMd : MetaData Expression → MetaData Expression)
+    (checks : ListMap CoreLabel Procedure.Check)
+    (h : ∀ (label : CoreLabel) (check : Procedure.Check),
+      (label, check) ∈ checks.toList → check.attr = Procedure.CheckAttr.Default →
+      ∀ world, conditionInterp.holds world
+        { factory := fac, store := σ, label := label, expr := check.expr,
+          metadata := assertMd check.md }) :
+    Trace.AssertionsValid Expression conditionInterp
+      (Calls.assertThenAssumeEvents fac σ assertMd assumeMd checks) :=
+  Trace.AssertionsValidFrom.of_forall_assert_holds conditionInterp fun c hc => by
+    obtain ⟨label, check, hmem, ⟨hattr, he⟩ | he⟩ := Calls.mem_assertThenAssumeEvents hc
+    · cases he
+      exact h label check hmem hattr
+    · cases he
+
+/-- A call's precondition events are assertion-valid whenever every non-`free` precondition,
+with its site metadata at the call, holds in every world at the call's entry snapshot. -/
+theorem assertionsValid_preconditionEvents
+    (conditionInterp : ConditionInterp Expression)
+    (fac : Expression.Factory) (σ : CoreStore) (callMd : MetaData Expression)
+    (pre : ListMap CoreLabel Procedure.Check)
+    (h : ∀ (label : CoreLabel) (check : Procedure.Check),
+      (label, check) ∈ pre.toList → check.attr = Procedure.CheckAttr.Default →
+      ∀ world, conditionInterp.holds world
+        { factory := fac, store := σ, label := label, expr := check.expr,
+          metadata := check.md.setCallSiteFileRange callMd }) :
+    Trace.AssertionsValid Expression conditionInterp
+      (Calls.preconditionEvents fac σ callMd pre) :=
+  assertionsValid_assertThenAssumeEvents conditionInterp fac σ _ _ pre h
+
+/-- A call's postcondition events are assertion-valid whenever every non-`free` postcondition
+holds in every world at the callee's final snapshot. -/
+theorem assertionsValid_postconditionEvents
+    (conditionInterp : ConditionInterp Expression)
+    (fac : Expression.Factory) (σ : CoreStore) (callMd : MetaData Expression)
+    (post : ListMap CoreLabel Procedure.Check)
+    (h : ∀ (label : CoreLabel) (check : Procedure.Check),
+      (label, check) ∈ post.toList → check.attr = Procedure.CheckAttr.Default →
+      ∀ world, conditionInterp.holds world
+        { factory := fac, store := σ, label := label, expr := check.expr,
+          metadata := check.md }) :
+    Trace.AssertionsValid Expression conditionInterp
+      (Calls.postconditionEvents fac σ callMd post) :=
+  assertionsValid_assertThenAssumeEvents conditionInterp fac σ _ _ post h
 
 /-- Transfer the reading of a captured check to another clause with the same
     expression, given that the environment's runtime factory is over `factory`. -/
@@ -108,6 +148,18 @@ theorem Procedure.checkAsPredicate_of_exprEq
   rcases h world with ⟨hf, hd⟩ | ⟨hne, _⟩
   · exact Or.inl ⟨hf, hexpr ▸ hd⟩
   · exact absurd hfac hne
+
+/-- **A check over `F` is read as its restriction to `Fn` is.**  For a factory `F` extending
+    `Fn` and a runtime factory `fac` over `F`, a check holds over `Fn` at the restriction of
+    `fac` to `Fn` (`Lambda.ModeledFactory.restrictTo`) exactly when it holds over `F` at
+    `fac`. -/
+theorem Procedure.checkAsPredicate_restrictTo_iff {F Fn : Lambda.Factory CoreLParams}
+    (h : Fn.Extends F) {fac : Expression.Factory} (hfac : fac.factory = F) (σ : CoreStore)
+    (label : CoreLabel) (check : Procedure.Check) :
+    Procedure.checkAsPredicate Fn ⟨σ, fac.restrictTo Fn⟩ label check ↔
+      Procedure.checkAsPredicate F ⟨σ, fac⟩ label check :=
+  ⟨fun hc w => (denoteBasedInterp_holds_restrictTo_iff h hfac w ⟨fun _ => True⟩).2 (hc _),
+   fun hc w => (denoteBasedInterp_holds_restrictTo_iff h hfac ⟨fun _ => True⟩ w).1 (hc _)⟩
 
 /-- For a procedure without type parameters, build a `contractTriple` from the name lookup, body,
     and body judgement. The factory, old-inout, input- and output-typing, and axiom clauses of
@@ -419,6 +471,24 @@ theorem Procedure.valueOfTy_of_valueHasType {f : Expression.Factory} {v : Expres
     (h : Procedure.valueHasType ty v) :
     Imperative.HasVal.valueOfTy f v (.forAll [] ty) :=
   ⟨hv, by rw [← h]; rfl⟩
+
+/-- A value of type `.forAll [] T` has a sort of monotype `T`. -/
+theorem Procedure.valueHasType_of_valueOfTy {fac : Expression.Factory} {v : Expression.Val}
+    {T : Lambda.LMonoTy} (h : HasVal.valueOfTy fac v (.forAll [] T)) :
+    Procedure.valueHasType T v := by
+  have hty := ty_eq_of_valueOfTy h
+  simp only [Lambda.LTy.forAll.injEq, true_and] at hty
+  exact hty.symm
+
+/-- The callee's entry frame snapshots each in-out formal under its `old` name. -/
+theorem Procedure.oldInoutAsPredicate_of_callEntry {fac : Expression.Factory}
+    {σ σAO : CoreStore} {q : Procedure} {callArgs : List (CallArg Expression)}
+    (hentry : CallEntry fac σ q callArgs σAO) (hold : q.header.oldNamesFresh) :
+    Hoare.Procedure.oldInoutAsPredicate q ⟨σAO, fac⟩ := by
+  obtain ⟨-, -, σIO, -, -, hAO, -, hsnap⟩ := callEntry_frame hentry hold
+  intro g hg
+  have hgi := ((Procedure.Header.mem_keys_getInoutParams q.header g).1 hg).1
+  exact (hsnap g hg).trans (hAO g (List.mem_append_left _ hgi)).symm
 
 end Hoare
 

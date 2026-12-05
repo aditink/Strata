@@ -45,6 +45,15 @@ instance : ToString CondType where
 
 abbrev VarSubst := List ((Expression.Ident × Option Lambda.LMonoTy) × Expression.Expr)
 
+/-- The metadata of the assumption of postcondition `l` (with check `c`) of `proc` after a call:
+    the postcondition's own, naming it as the check the assumption stands for when it is checked
+    (`Procedure.postconditionIsChecked`, `MetaData.withAssumedChecks`). -/
+private def callPostconditionMd (proc : Procedure) (l : String) (c : Procedure.Check) :
+    Imperative.MetaData Expression :=
+  if proc.postconditionIsChecked c then
+    c.md.withAssumedChecks [Imperative.AssumedCheck.of l c.md]
+  else c.md
+
 /--
 Create proof obligations and path conditions originating from
 a `.call` statement.
@@ -200,8 +209,10 @@ def Command.inlineCallContract (E : Env)
 
       -- Add postconditions to path conditions.
       let postconditions :=
-        (postconditions.keys.zip (Procedure.Spec.getCheckExprs postconditions)).map
-        fun (label, e) => Imperative.PathConditionEntry.assumption label e
+        ((postconditions.keys.zip (Procedure.Spec.getCheckExprs postconditions)).zip
+          proc.spec.postconditions).map
+        fun ((label, e), (l, c)) => Imperative.PathConditionEntry.assumption label e
+          (callPostconditionMd proc l c)
       let E := { E with pathConditions := (E.pathConditions.addInNewest postconditions)}
 
       -- Update environment with post-call state.
@@ -315,6 +326,65 @@ def Statements.collectAsserts (ss : Statements) : List (String × Imperative.Met
   termination_by Imperative.Block.sizeOf ss
 end
 
+mutual
+/-- The labels the `exit`s of `s` can leave to when `s` never ends normally (every path through
+    it takes an `exit` out of it), and `none` when some path can end normally or this is not
+    known. A loop whose guard is the literal `true` ends only by an `exit` of its body, to one
+    of the labels the body names (`Stmt.labels`); any other loop is not known to. -/
+def Statement.alwaysExitsTo (s : Statement) : Option (List String) :=
+  match s with
+  | .exit l _ => some [l]
+  | .block l ss _ => match Statements.alwaysExitsTo ss with
+    | some ls => if ls.contains l then none else some ls
+    | none => none
+  | .ite _ t e _ => match Statements.alwaysExitsTo t, Statements.alwaysExitsTo e with
+    | some lt, some le => some (lt ++ le)
+    | _, _ => none
+  | .loop (.det g) _ _ body _ =>
+    if g.isTrue then some (body.flatMap Imperative.Stmt.labels) else none
+  | .loop .nondet _ _ _ _ | .cmd _ | .typeDecl _ _ => none
+  termination_by Imperative.Stmt.sizeOf s
+/-- The labels the `exit`s of `ss` can leave to when `ss` never ends normally: those of the first
+    statement that never ends normally, together with every `exit` target of the statements
+    before it (`Stmt.labels`, which may name more labels than those reachable), since a path can
+    take an `exit` in one of those first. `none` when every statement can end normally. -/
+def Statements.alwaysExitsTo (ss : Statements) : Option (List String) :=
+  match ss with
+  | [] => none
+  | s :: rest => match Statement.alwaysExitsTo s with
+    | some ls => some ls
+    | none => (Statements.alwaysExitsTo rest).map (Imperative.Stmt.labels s ++ ·)
+  termination_by Imperative.Block.sizeOf ss
+end
+
+mutual
+/-- The checks (`assert`s and `cover`s) of `s` that no execution reaches because they follow, in
+    their list, a statement that never ends normally (`Statement.alwaysExitsTo`), each with its
+    kind. -/
+def Statement.afterExitIds (s : Statement) :
+    List (Imperative.AssertId Expression × Imperative.PropertyType) :=
+  match s with
+  | .block _ ss _ => Statements.afterExitIds ss
+  | .loop _ _ _ ss _ => Statements.afterExitIds ss
+  | .ite _ t e _ => Statements.afterExitIds t ++ Statements.afterExitIds e
+  | .cmd _ | .exit _ _ | .typeDecl _ _ => []
+  termination_by Imperative.Stmt.sizeOf s
+/-- The checks of `ss`, at any depth, that follow in their list a statement that never ends
+    normally: no execution reaches them, syntactically. -/
+def Statements.afterExitIds (ss : Statements) :
+    List (Imperative.AssertId Expression × Imperative.PropertyType) :=
+  match ss with
+  | [] => []
+  | s :: rest =>
+    Statement.afterExitIds s ++
+      if (Statement.alwaysExitsTo s).isSome then
+        (Statements.collectAsserts rest).map
+            (fun (l, md) => (⟨l, md⟩, Imperative.convertMetaDataPropertyType md)) ++
+          (Statements.collectCovers rest).map (fun (l, md) => (⟨l, md⟩, .cover))
+      else Statements.afterExitIds rest
+  termination_by Imperative.Block.sizeOf ss
+end
+
 /--
 Create cover obligations for covers in an unreachable (dead) branch, including
 the current path conditions so that a reachability check can detect unreachability.
@@ -375,9 +445,29 @@ private def collectDeadBranchDeferred
     Imperative.ProofObligations Expression :=
   if Statements.containsCovers ss_f || Statements.containsAsserts ss_f then
     let deadLabel := toString (f!"<dead_branch: {cond.eraseTypes}>")
-    let deadPathConds := pathConditions.push [.assumption deadLabel (Lambda.LExpr.false evalLoc)]
+    let deadPathConds :=
+      pathConditions.push [.assumption deadLabel (Lambda.LExpr.false evalLoc) #[]]
     createUnreachableCoverObligations deadPathConds (Statements.collectCovers ss_f) ++
     createUnreachableAssertObligations deadPathConds (Statements.collectAsserts ss_f)
+  else
+    #[]
+
+/-- The label of the assumption under which a check after an `exit` is checked
+    (`collectDeadAfterExit`): no path reaches it. -/
+@[expose] def deadAfterExitLabel : String := "<dead_after_exit>"
+
+/-- The obligations of statements every path skips after an `exit`: dead code, whose checks get
+    the results of a dead branch (`collectDeadBranchDeferred`): an assert passes and a cover
+    fails. The verifier reports them in deductive mode only; bug-finding mode reports no line for
+    a check no execution reaches. -/
+private def collectDeadAfterExit (ss : Statements)
+    (pathConditions : Imperative.PathConditions Expression) :
+    Imperative.ProofObligations Expression :=
+  if Statements.containsCovers ss || Statements.containsAsserts ss then
+    let deadPathConds := pathConditions.push
+      [.assumption deadAfterExitLabel (Lambda.LExpr.false evalLoc) #[]]
+    createUnreachableCoverObligations deadPathConds (Statements.collectCovers ss) ++
+    createUnreachableAssertObligations deadPathConds (Statements.collectAsserts ss)
   else
     #[]
 
@@ -672,6 +762,13 @@ def evalAuxGo (steps : Nat)
       let stmtStats := stmtStats.increment
         s!"{Evaluator.Stats.simulatedStmts}" continuingCount
       let (results, stmtStats) := enforcePathCap results stmtStats
+      -- A statement every path skips after an `exit`: its obligations go on the first exiting
+      -- path.
+      let exiting := match continuing, exiting with
+        | [], first :: more =>
+          { first with env.deferred := first.env.deferred ++
+              collectDeadAfterExit [s] first.env.pathConditions.consume } :: more
+        | _, _ => exiting
       -- Exiting paths first to preserve source order: they were set
       -- to exit before this statement, so their obligations precede
       -- obligations generated by continuing paths.
@@ -689,10 +786,10 @@ def processIteBranches (steps : Nat) (Ewn : EnvWithNext)
   let Ewn := { Ewn with env := Ewn.env.pushEmptyScope }
   let label_true := toString (f!"<label_ite_cond_true: {cond.eraseTypes}>")
   let label_false := toString (f!"<label_ite_cond_false: !({cond.eraseTypes})>")
-  let path_conds_true := Ewn.env.pathConditions.push [.assumption label_true cond']
+  let path_conds_true := Ewn.env.pathConditions.push [.assumption label_true cond' #[]]
   let path_conds_false := Ewn.env.pathConditions.push
                             [.assumption label_false (Lambda.LExpr.ite evalLoc cond'
-                                (Lambda.LExpr.false evalLoc) (Lambda.LExpr.true evalLoc))]
+                                (Lambda.LExpr.false evalLoc) (Lambda.LExpr.true evalLoc)) #[]]
   have : 1 <= Imperative.Block.sizeOf then_ss := by
    unfold Imperative.Block.sizeOf; split <;> omega
   have : 1 <= Imperative.Block.sizeOf else_ss := by

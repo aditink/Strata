@@ -92,15 +92,21 @@ containing calls is cut like any other. Structured bodies are left unchanged.
 
 ## Proof debt
 
-The phase's soundness is unproved: if a run of the input body fails a check, then a run of
-the output body fails a check (the same one, or an invariant check the cut added), so the
-output can fail whenever the input can. Every obligation that does not rest on the cut is
-claimed model-preserving on that basis. The proof also needs the direction of
-`computeDominators` that is itself unproved (`CFGDominators.lean`). What is proved is that the
-output is acyclic (`CFGLoopElimProps.cutLoops_acyclic`).
-Target: rung 4 (Lean proof), with structured loop elimination's (`LoopElimCorrect`) as the
-model. Budget: one follow-up CR. Fallback: the loop tests in `CFGLoopElimTest`, run under
-both merge modes. -/
+The output is acyclic (`CFGLoopElimProps.cutLoops_acyclic`). The phase over-approximates the
+traces of each CFG body the type checker accepts (`CFGLoopElimCorrect.overapproximatesTraces`,
+and `overapproximatesTraces_coreProgram` for `cfgLoopElim`), and if a run of the input body fails
+a check, then a run of the output body fails a check, in the same world
+(`CFGLoopElimCorrect.failingAssert`; `assertValid`, and `assertValid_coreProgram` for
+`cfgLoopElim`), so the output can fail whenever the input can. Every obligation that does not
+rest on the cut is claimed model-preserving on that basis. These results assume two facts that
+are not proved:
+* the dominators `computeDominators` computes are sound (`Imperative.CFG.DomSound`; see
+  `CFGDominators.lean` and `CFGDominatorsProps.lean`);
+* the body `cfgLoopElim` receives satisfies `WF.WFCFGProp` (its labels are distinct and its locals
+  are scoped by dominance, `domScoped`): `typeCheck_establishes_wfcfg` proves it of the CFG given
+  to the type checker, not of the annotated CFG the checker stores as the procedure body.
+Target: rung 4 (Lean proofs of both). Fallback: the loop tests in `CFGLoopElimTest`, run
+under both merge modes. -/
 
 namespace Core
 namespace CFGLoopElim
@@ -112,6 +118,10 @@ public section
 
 /-- Label prefix of the invariant `assert`s this pass creates. -/
 def cfgLoopElimAssertPrefix : String := cfgLoopElimPrefix ++ "Assert_"
+
+/-- The mark this pass writes on the invariant checks it creates (`MetaData.markGenerated`): its
+    origin map reports them as checks it generated (`generatedByMark`). -/
+@[expose] def generatedMark : String := "cfgLoopElim"
 
 /-- The location of the expressions this pass builds. -/
 abbrev cfgLoopElimLoc : ExprSourceLoc := ExprSourceLoc.synthesized "cfgLoopElim"
@@ -274,16 +284,14 @@ def cutLoopsCore (procName : String) (cfg : DetCFG) : Except String (Bool × Det
     let asserts (tag : String) (atMd : Expression.Expr → MetaData Expression) :
         List Command :=
       invs.mapIdx fun i inv =>
-        .cmd (.assert s!"{cfgLoopElimAssertPrefix}{tag}_{i}" inv (atMd inv))
+        .cmd (.assert s!"{cfgLoopElimAssertPrefix}{tag}_{i}" inv
+          ((atMd inv).markGenerated generatedMark))
+    -- Per back edge from `b`: its block label, its key, and the metadata of its maintenance
+    -- checks (the back edge's source).
     let pre := Strata.Name.freshName taken s!"{cfgLoopElimBlockPrefix}pre_{h}"
     taken := taken.insert pre
     preLabel := preLabel.insert h pre
-    preBlock := preBlock.insert h
-      { cmds := asserts s!"entry_{h}" (invariantMd md) ++ [havocMark h md] ++
-                  Transform.createHavocCmds modified md ++
-                  invs.mapIdx fun i inv =>
-                    .cmd (.assume s!"{cfgLoopElimAssumePrefix}invariant_{h}_{i}" inv md)
-        transfer := .goto h md }
+    let mut backs : Array (String × String × String × MetaData Expression) := #[]
     for b in srcs do
       let bl := Strata.Name.freshName taken s!"{cfgLoopElimBlockPrefix}back_{b}_{h}"
       taken := taken.insert bl
@@ -291,9 +299,24 @@ def cutLoopsCore (procName : String) (cfg : DetCFG) : Except String (Bool × Det
       -- `h_b` does not determine `(h, b)`: `a` with `b_c`, and `a_b` with `c`.
       let key := Strata.Name.freshName usedKeys s!"{h}_{b}"
       usedKeys := usedKeys.insert key
+      backs := backs.push (b, bl, key, ((blockOf.get? b).map (·.transfer.md)).getD md)
+    -- The invariant assumed at the header stands for its entry check and for its maintenance
+    -- check on every back edge (`MetaData.withAssumedChecks`).
+    let invAssumeMd (i : Nat) (inv : Expression.Expr) : MetaData Expression :=
+      md.withAssumedChecks
+        (AssumedCheck.of s!"{cfgLoopElimAssertPrefix}entry_{h}_{i}" (invariantMd md inv) ::
+          backs.toList.map fun (_, _, key, bmd) =>
+            AssumedCheck.of s!"{cfgLoopElimAssertPrefix}maintain_{key}_{i}" bmd)
+    preBlock := preBlock.insert h
+      { cmds := asserts s!"entry_{h}" (invariantMd md) ++ [havocMark h md] ++
+                  Transform.createHavocCmds modified md ++
+                  invs.mapIdx fun i inv =>
+                    .cmd (.assume s!"{cfgLoopElimAssumePrefix}invariant_{h}_{i}" inv
+                      (invAssumeMd i inv))
+        transfer := .goto h md }
+    for (_, bl, key, bmd) in backs do
       backBlocks := backBlocks.push (bl,
-        { cmds := asserts s!"maintain_{key}"
-                      (fun _ => ((blockOf.get? b).map (·.transfer.md)).getD md) ++
+        { cmds := asserts s!"maintain_{key}" (fun _ => bmd) ++
                     [.cmd (.assume s!"{cfgLoopElimAssumePrefix}cut_{key}"
                       (Lambda.LExpr.boolConst cfgLoopElimLoc false) md)]
           transfer := .finish md })
@@ -397,6 +420,7 @@ def cfgLoopElimPipelinePhase : PipelinePhase where
     CFGLoopElim.cfgLoopElim p
   phase.name := "cfgLoopElim"
   phase.validationPrefixes := [CFGLoopElim.cfgLoopElimAssumePrefix]
+  phase.origin := some (generatedByMark CFGLoopElim.generatedMark)
   phase.getValidation obligation :=
     if obligationHasLabelPrefix obligation CFGLoopElim.cfgLoopElimAssumePrefix then
       .modelToValidate (fun _ _ => none)

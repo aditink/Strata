@@ -158,7 +158,7 @@ theorem HasType_idents_irrel (C : LContext T) (j : Identifiers T.IDMeta)
   | tbool_const Γ m b h => exact .tbool_const Γ m b h
   | tint_const Γ m n h => exact .tint_const Γ m n h
   | treal_const Γ m r h => exact .treal_const Γ m r h
-  | tstr_const Γ m s h => exact .tstr_const Γ m s h
+  | tstr_const Γ m c s h => exact .tstr_const Γ m c s h
   | tbitvec_const Γ m n b h => exact .tbitvec_const Γ m n b h
   | tmap_const Γ m k v d es h hw => exact .tmap_const Γ m k v d es h hw
   | tseq_const Γ m a es h hw => exact .tseq_const Γ m a es h hw
@@ -417,7 +417,7 @@ theorem HasType_ScopeRel (C : LContext T) (ΓR : TContext T.IDMeta)
   | tbool_const Γ m b hk => exact fun tsD _ _ => .tbool_const _ m b hk
   | tint_const Γ m n hk => exact fun tsD _ _ => .tint_const _ m n hk
   | treal_const Γ m r hk => exact fun tsD _ _ => .treal_const _ m r hk
-  | tstr_const Γ m s hk => exact fun tsD _ _ => .tstr_const _ m s hk
+  | tstr_const Γ m c s hk => exact fun tsD _ _ => .tstr_const _ m c s hk
   | tbitvec_const Γ m n b hk => exact fun tsD _ _ => .tbitvec_const _ m n b hk
   | tmap_const Γ m k v d es hk hw => exact fun tsD _ _ => .tmap_const _ m k v d es hk hw
   | tseq_const Γ m a es hk hw => exact fun tsD _ _ => .tseq_const _ m a es hk hw
@@ -588,6 +588,37 @@ theorem pushEmptyContext_preserves_TEnvWF {T : LExprParams}
     exact hBF y ty h_find v hv n hn
 
 /-! ### Environment operations that preserve `TEnvWF` -/
+
+/-- Advancing the generator of a well-formed environment keeps it well formed. -/
+theorem LExpr.TEnvWF.genBump {T : LExprParams} [DecidableEq T.IDMeta] [Hashable T.IDMeta]
+    {E : TEnv T.IDMeta} {g : TState}
+    (he : LExpr.TEnvWF (T := T) E) (hg : E.genEnv.genState.tyGen ≤ g.tyGen) :
+    LExpr.TEnvWF (T := T)
+      ({ genEnv := { context := E.genEnv.context, genState := g },
+         stateSubstInfo := E.stateSubstInfo } : TEnv T.IDMeta) := by
+  refine ⟨he.aliasesWF, ?_, ?_, he.boundVarsNodup, ?_⟩
+  · intro v hv n hn
+    exact he.substFreshForGen v hv n (Nat.le_trans hg hn)
+  · intro v hv n hn
+    exact he.ctxFreshForGen v hv n (Nat.le_trans hg hn)
+  · intro y ty hy v hv n hn
+    exact he.boundVarsFresh y ty hy v hv n (Nat.le_trans hg hn)
+
+/-- An environment with the base environment's context and substitution, and a generator at or
+    past the base environment's, is well formed. -/
+theorem LExpr.TEnvWF.baseRestart {T : LExprParams} [DecidableEq T.IDMeta] [Hashable T.IDMeta]
+    {Env E : TEnv T.IDMeta}
+    (heEnv : LExpr.TEnvWF (T := T) Env)
+    (hgen : Env.genEnv.genState.tyGen ≤ E.genEnv.genState.tyGen) :
+    LExpr.TEnvWF (T := T)
+        ((E.updateContext Env.context).updateSubst Env.stateSubstInfo) := by
+  refine ⟨heEnv.aliasesWF, ?_, ?_, heEnv.boundVarsNodup, ?_⟩
+  · intro v hv n hn
+    exact heEnv.substFreshForGen v hv n (Nat.le_trans hgen hn)
+  · intro v hv n hn
+    exact heEnv.ctxFreshForGen v hv n (Nat.le_trans hgen hn)
+  · intro y ty hy v hv n hn
+    exact heEnv.boundVarsFresh y ty hy v hv n (Nat.le_trans hgen hn)
 
 /-- Replacing the type scopes with one empty scope preserves `TEnvWF`. -/
 theorem LExpr.TEnvWF.updateContext_emptyScope {T : LExprParams}
@@ -1115,6 +1146,7 @@ theorem TailClear.push {S : Subst} (h : SubstClear S) (m : SubstOne) :
 private theorem TailClear.apply {S : Subst} (h : TailClear S) (m : SubstOne) :
     TailClear (Subst.apply m S) := by
   have hpop : HMaps.pop (Subst.apply m S) = HMaps.mapValues (LMonoTy.subst [m]) (HMaps.pop S) := by
+    rw [Subst.apply_eq_mapValues]
     cases S <;> rfl
   unfold TailClear
   rw [hpop]
@@ -1738,8 +1770,8 @@ private theorem HasType_of_AnnotRewrite {T : LExprParams} [DecidableEq T.IDMeta]
     intro _ E' hr; cases hr; exact LExpr.HasType.tint_const Γ' m n hk
   | treal_const Γ' m r hk =>
     intro _ E' hr; cases hr; exact LExpr.HasType.treal_const Γ' m r hk
-  | tstr_const Γ' m s hk =>
-    intro _ E' hr; cases hr; exact LExpr.HasType.tstr_const Γ' m s hk
+  | tstr_const Γ' m c s hk =>
+    intro _ E' hr; cases hr; exact LExpr.HasType.tstr_const Γ' m c s hk
   | tbitvec_const Γ' m n b hk =>
     intro _ E' hr; cases hr; exact LExpr.HasType.tbitvec_const Γ' m n b hk
   | tmap_const Γ' m k v d es hk hw =>
@@ -2002,8 +2034,8 @@ theorem HasType_of_AnnotInstRewrite {T : LExprParams} [DecidableEq T.IDMeta] [Ha
     intro E hr; cases hr; exact LExpr.HasType.tint_const Γ' m n hk
   | treal_const Γ' m r hk =>
     intro E hr; cases hr; exact LExpr.HasType.treal_const Γ' m r hk
-  | tstr_const Γ' m s hk =>
-    intro E hr; cases hr; exact LExpr.HasType.tstr_const Γ' m s hk
+  | tstr_const Γ' m c s hk =>
+    intro E hr; cases hr; exact LExpr.HasType.tstr_const Γ' m c s hk
   | tbitvec_const Γ' m n b hk =>
     intro E hr; cases hr; exact LExpr.HasType.tbitvec_const Γ' m n b hk
   | tmap_const Γ' m k v d es hk hw =>

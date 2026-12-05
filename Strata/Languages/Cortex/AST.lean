@@ -59,7 +59,7 @@ structure ConstrainedDecl where
 structure FieldRef where
   owner : TypeName
   field : FieldName
-  deriving DecidableEq, Repr, Inhabited
+  deriving DecidableEq, Repr, Inhabited, Hashable
 
 inductive CastMode where
   | check
@@ -107,12 +107,18 @@ structure Handler where
 
 abbrev ExnTable := List Handler
 
+structure LoopInvariants where
+  header : Label
+  invariants : List (String × Expr)
+  mds : List MD := []
+
 structure Body where
   cfg : DetCFG Core.Expression IRCmd
   handlers : ExnTable
   /-- An opaque body is not run by a call: a call of its procedure takes the procedure's
   contract, as for a procedure without a body, as Core's opaque bodies. -/
   isOpaque : Bool := false
+  invariants : List LoopInvariants := []
 
 /-- A precondition over a procedure's inputs: checked at each call, with the
 call's location and this precondition's property summary, and assumed by the
@@ -152,8 +158,9 @@ structure Procedure where
   /-- Whether the procedure models code that Strata does not see, such as a library method:
   its contract is a model of that code. The lowering to Core marks every call to it
   (`Core.externalAssumePrefix`), so a counterexample through the call is not reported as a
-  failure. A procedure that is not external, such as a primitive of the API, means exactly its
-  contract, with or without a body. -/
+  failure, and leaves out its body, which is a model too: only a consumer that runs the program,
+  such as the interpreter, uses it. A procedure that is not external, such as a primitive of the
+  API, means exactly its contract, with or without a body. -/
   external : Bool := false
   ensures : List Postcondition := []
   /-- The globals the procedure may write, as Core's `spec.modifies`: every global when absent,
