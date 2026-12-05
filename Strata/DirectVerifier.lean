@@ -34,6 +34,8 @@ structure Options where
   procedure : String
   obligation : String
   useArrayTheory : Bool := true
+  /-- Execute these procedures and the available bodies they reach, retaining abstract contracts. -/
+  bodyProcedures : List String := []
   deriving Repr, Inhabited, DecidableEq
 
 structure VC where
@@ -76,6 +78,19 @@ def encodeVC (E : Core.Env) (ob : Imperative.ProofObligation Core.Expression)
 def genVCs (program : StrataDDM.Program) (options : Options) : Option (List VC) := do
   let (coreProgram, errors) := Strata.TransM.run default (Strata.translateProgram program)
   if !errors.isEmpty || (coreProgram.findProcByString? options.procedure).isNone then none
+  if options.bodyProcedures.any (fun name => (coreProgram.findProcByString? name).isNone) then none
+  let exposed := Std.HashSet.ofList
+    (options.bodyProcedures ++ coreProgram.toProcedureCG.getAllCalleesClosure options.bodyProcedures)
+  let coreProgram := { coreProgram with decls := coreProgram.decls.map fun decl =>
+    match decl with
+    | .proc p md =>
+      if exposed.contains (Core.CoreIdent.toPretty p.header.name) then
+        match p.body with
+        | .structured ss _ => .proc { p with body := .structured ss false } md
+        | .cfg g _ => .proc { p with body := .cfg g false } md
+        | .abstract => decl
+      else decl
+    | _ => decl }
   let verifyOptions := { Core.VerifyOptions.default with
     verbose := .quiet
     useArrayTheory := options.useArrayTheory
