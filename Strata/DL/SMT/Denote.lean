@@ -1587,7 +1587,7 @@ than a `where` helper so that it can be exposed). -/
 
 /-- One uninterpreted function per selector, `<sel>$unspec`, giving the selector's
 value on the constructors it does not belong to; `denoteTerm` applies it there. -/
-def dtUnspecUFs (ds : DT.Decls) : List UF :=
+@[expose] def dtUnspecUFs (ds : DT.Decls) : List UF :=
   ds.flatMap fun (d, cs) => cs.flatMap fun c => c.args.map fun (sel, fty) =>
     { id := sel ++ "$unspec", args := [.constr d []], out := fty }
 
@@ -1595,7 +1595,7 @@ def dtUnspecUFs (ds : DT.Decls) : List UF :=
 declared twice, or under the name of an uninterpreted sort or of a sort alias; no
 constructor and no selector is declared twice. A lookup takes the first declaration of
 a name, so a repeated name would leave a declaration unused. -/
-def dtNamesDistinct (sctx : SortContext) : Bool :=
+@[expose] def dtNamesDistinct (sctx : SortContext) : Bool :=
   decide (sctx.dts.map (·.1)).Nodup &&
   decide (sctx.dts.flatMap fun (_, cs) => cs.map (·.name)).Nodup &&
   decide (sctx.dts.flatMap fun (_, cs) => cs.flatMap fun c => c.args.map (·.1)).Nodup &&
@@ -1603,12 +1603,12 @@ def dtNamesDistinct (sctx : SortContext) : Bool :=
 
 /-- Are the field sorts of these datatypes ones the carrier can hold: primitive sorts
 that denote, and declared datatype sorts? -/
-def dtFieldsDenotable (sctx : SortContext) : Bool :=
+@[expose] def dtFieldsDenotable (sctx : SortContext) : Bool :=
   sctx.dts.all fun (_, cs) => cs.all fun c => c.args.all fun (_, t) => dtArgSortOK sctx t
 
 /-- The datatypes shown inhabited in `n` rounds: a constructor whose fields are all
 primitive or already inhabited datatypes gives a value. -/
-def dtInhabited (sctx : SortContext) : Nat → List String
+@[expose] def dtInhabited (sctx : SortContext) : Nat → List String
   | 0 => []
   | n + 1 =>
     let acc := dtInhabited sctx n
@@ -1621,7 +1621,7 @@ def dtInhabited (sctx : SortContext) : Nat → List String
 
 /-- Every declared datatype has a value, so no carrier is empty: an empty carrier would
 make a universally quantified goal over it vacuous. -/
-def dtAllInhabited (sctx : SortContext) : Bool :=
+@[expose] def dtAllInhabited (sctx : SortContext) : Bool :=
   let inh := dtInhabited sctx (sctx.dts.length + 1)
   sctx.dts.all fun (d, _) => inh.contains d
 
@@ -1631,12 +1631,12 @@ each name declared once (`dtNamesDistinct`), fields the carrier can hold
 query, declared or defined, under the name of a selector's unspecified value
 (`dtUnspecUFs`). A function under that name would be found in place of the value the
 denotation quantifies over. -/
-def dtDeclsOK (sctx : SortContext) (fnNames : List String) : Bool :=
+@[expose] def dtDeclsOK (sctx : SortContext) (fnNames : List String) : Bool :=
   dtNamesDistinct sctx && dtFieldsDenotable sctx && dtAllInhabited sctx &&
   !(dtUnspecUFs sctx.dts).any fun u => fnNames.contains u.id
 
 /-- Field sorts with the type aliases substituted, as the terms are. -/
-def dtSubstituteIS (iss : ISContext) (ds : DT.Decls) : DT.Decls :=
+@[expose] def dtSubstituteIS (iss : ISContext) (ds : DT.Decls) : DT.Decls :=
   ds.map fun (d, cs) => (d, cs.map fun c => { c with args := c.args.map fun (s, t) => (s, substituteIS iss t) })
 
 /--

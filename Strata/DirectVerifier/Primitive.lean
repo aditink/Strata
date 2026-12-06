@@ -17,18 +17,17 @@ open Lean Meta Elab Tactic
 open Strata.SMT
 namespace Strata.DirectVerifier.Primitive
 
-private theorem query_empty (sc : SanitizedContext) (ts : List Strata.SMT.Term) (t : Strata.SMT.Term) :
-    denoteQuery sc.toCore ts t (some []) = denoteQuery sc.toCore ts t := by
-  simp [denoteQuery, SanitizedContext.toCore]
+theorem denoteVCs_nil : Strata.DirectVerifier.denoteVCs [] = some True := by
+  rfl
 
-private theorem cons (vc : Strata.DirectVerifier.VC) (rest : List Strata.DirectVerifier.VC)
+theorem cons (vc : Strata.DirectVerifier.VC) (rest : List Strata.DirectVerifier.VC)
     (p q : Prop)
     (hq : denoteQuery vc.ctx.toCore vc.assumptions vc.goal (some vc.datatypes) = some p)
     (hr : Strata.DirectVerifier.denoteVCs rest = some q) :
     Strata.DirectVerifier.denoteVCs (vc :: rest) = some (p ∧ q) := by
   simp only [Strata.DirectVerifier.denoteVCs, hq, hr, bind, Option.bind, pure, Pure.pure]
 
-private theorem correct (program : StrataDDM.Program) (options : Strata.DirectVerifier.Options)
+theorem correct (program : StrataDDM.Program) (options : Strata.DirectVerifier.Options)
     (vcs : List Strata.DirectVerifier.VC) (p : Prop)
     (hg : Strata.DirectVerifier.genVCs program options = some vcs)
     (hd : Strata.DirectVerifier.denoteVCs vcs = some p) (hp : p) :
@@ -44,22 +43,21 @@ private unsafe def generate (goal : MVarId) : MetaM (List MVarId) := goal.withCo
   let mut restE := toExpr ([] : List Strata.DirectVerifier.VC)
   let mut pE := mkConst ``True
   let mut hp := mkConst ``True.intro
-  let mut hd ← mkEqRefl (mkApp2 (.const ``Option.some [0]) (.sort 0) pE)
+  let mut hd := mkConst ``denoteVCs_nil
   let mut goals := []
   for vc in vcs.reverse do
-    unless vc.datatypes.isEmpty do throwError "Datatype VC needs existing datatype path: {vc.label}"
     let vcE := toExpr vc
-    let scE := mkApp (.const ``Strata.DirectVerifier.VC.ctx []) vcE
-    let tsE := mkApp (.const ``Strata.DirectVerifier.VC.assumptions []) vcE
-    let tE := mkApp (.const ``Strata.DirectVerifier.VC.goal []) vcE
-    let mv ← Strata.SMT.createGoal (vc.label, vc.ctx, vc.assumptions, vc.goal)
-    let P ← mv.getType
-    let (den, hquery, hP) ← Strata.Meta.denoteQueryProof vc.label vc.ctx scE vc.assumptions tsE vc.goal tE P (.mvar mv)
-    let he := mkApp3 (mkConst ``query_empty) scE tsE tE
-    let hquery ← mkAppM ``Eq.trans #[he, hquery]
-    let hd' ← mkAppM ``cons #[vcE, restE, den, pE, hquery, hd]
-    let hp' ← mkAppM ``And.intro #[hP, hp]
-    pE := mkAnd den pE
+    let scE := toExpr vc.ctx
+    let tsE := toExpr vc.assumptions
+    let tE := toExpr vc.goal
+    let dtsE := toExpr vc.datatypes
+    let den ← Strata.SMT.ProofGen.proveQueryDatatypes
+      vc.ctx scE vc.assumptions tsE vc.goal tE vc.datatypes dtsE
+    let obligation ← Meta.mkFreshExprMVar den.rhs
+    let mv := obligation.mvarId!
+    let hd' ← mkAppM ``cons #[vcE, restE, den.rhs, pE, den.proof, hd]
+    let hp' ← mkAppM ``And.intro #[obligation, hp]
+    pE := mkAnd den.rhs pE
     hd := hd'
     hp := hp'
     restE := mkApp3 (.const ``List.cons [0]) vcType vcE restE

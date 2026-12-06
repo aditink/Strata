@@ -17,6 +17,7 @@ public import Strata.Languages.Core.SMTEncoder
 import Std.Tactic.BVDecide.Normalize.Prop
 import Strata.DL.Lambda.Denote.LExprAnnotated
 public import Strata.DL.SMT.Denote
+import all Strata.DL.SMT.Denote
 public import Strata.DL.SMT.DenoteProps
 -- `SmtStr.cps_ofString!`, for proofs of `gen_smt_vcs` goals about long string literals.
 public import Strata.DL.Util.SmtStrProps
@@ -305,7 +306,7 @@ theorem denoteQueries_cons (l : String) (sc : SMT.SanitizedContext) (ts : List S
     (t : SMT.Term) (vcs : SMT.SMTVCs) (p q : Prop)
     (h : denoteQuery sc.toCore ts t = some p) (hgo : denoteQueries.go vcs p = some q) :
     denoteQueries ((l, sc, ts, t) :: vcs) = some q := by
-  simp [denoteQueries, h, hgo]
+  simp only [denoteQueries, h, hgo, Option.bind_eq_bind, Option.bind_some]
 
 /-- With no remaining VCs, `denoteQueries.go` returns the accumulator. -/
 theorem denoteQueries_go_nil (p : Prop) : denoteQueries.go [] p = some p := by
@@ -317,7 +318,7 @@ theorem denoteQueries_go_cons (l : String) (sc : SMT.SanitizedContext) (ts : Lis
     (t : SMT.Term) (vcs : SMT.SMTVCs) (p p' q : Prop)
     (h : denoteQuery sc.toCore ts t = some p') (hgo : denoteQueries.go vcs (p ∧ p') = some q) :
     denoteQueries.go ((l, sc, ts, t) :: vcs) p = some q := by
-  simp [denoteQueries.go, h, hgo]
+  simp only [denoteQueries.go, h, hgo, Option.bind_eq_bind, Option.bind_some]
 
 /-- Reduce `denoteQuery` on a sanitized context (via `toCore`) to
 `denoteBoolTermFromContext` on the reversed context fields and the implication
@@ -333,6 +334,27 @@ theorem denoteQuery_toCore_of (sc : SMT.SanitizedContext) (assums : List SMT.Ter
   apply SMT.DenoteProps.denoteQuery_of
   · simp [SMT.SanitizedContext.toCore]
   · exact h
+
+theorem denoteQuery_toCore_datatypes_of (sc : SMT.SanitizedContext)
+    (assums : List SMT.Term) (conc : SMT.Term) (dts : SMT.DT.Decls) (P : Prop)
+    (hok : dtDeclsOK
+      ⟨sc.sorts.toList.reverse, (mkISContext sc.tySubst).reverse,
+        dtSubstituteIS (mkISContext sc.tySubst).reverse dts⟩
+      (sc.ufs.toList.map (·.id) ++ sc.ifs.toList.map (·.id)) = true)
+    (h : denoteBoolTermFromContext sc.sorts.toList.reverse
+      (mkISContext sc.tySubst).reverse
+      (dtUnspecUFs (dtSubstituteIS (mkISContext sc.tySubst).reverse dts) ++ sc.ufs.toList.reverse)
+      sc.ifs.toList.reverse
+      (sc.axms.toList.foldr (.app .implies [·, ·] (.prim .bool))
+        (assums.foldr (.app .implies [·, ·] (.prim .bool)) conc))
+      (dtSubstituteIS (mkISContext sc.tySubst).reverse dts) = some (PLift.up P)) :
+    denoteQuery sc.toCore assums conc (some dts) = some P := by
+  simp only [denoteQuery, Option.bind_eq_bind, Option.bind_some,
+    SMT.SanitizedContext.toCore, Strata.Util.OrderedKeyedSet.toList,
+    Strata.Util.OrderedKeyedSet.ofArrayUnchecked, Strata.Util.OrderedSet.toList,
+    Strata.Util.OrderedSet.ofArrayUnchecked, hok, Bool.not_true]
+  rw [h]
+  rfl
 
 theorem toSMTVCs_cons :
     toSMTVCs ((E, ob) :: coreVCs) options = some vcs →
@@ -608,10 +630,13 @@ private def hypLHS (f : Lean.Expr) (skip : Nat) : MetaM Lean.Expr := do
     throwError "proveQuery: hypothesis depends on earlier binders{indentExpr lhs}"
   return lhs
 
+deriving instance Lean.ToExpr for Strata.SMT.SMTConstructor
+
 /-- Lean-level mirror of the term context, used to compute lookup indices. -/
 structure Env where
   vs : List TermVar
   ufs : List UF
+  dts : DT.Decls := []
 
 /-- The key of a visited subterm: the term context it was denoted in and the
 expression of the term. -/
@@ -662,6 +687,17 @@ private def listExprOf (xsE : List Lean.Expr) (ty : Lean.Expr) (u : Level := 0) 
 
 private def resListType (ctx : Lean.Expr) : Lean.Expr := mkApp (.const ``TermDenoteResult []) ctx
 
+private def lookupDatatype (env : Env) (ctx : Lean.Expr) (d : String) :
+    MetaM (List SMTConstructor × Lean.Expr × Lean.Expr) := do
+  let some (_, cs) := env.dts.find? (·.1 == d)
+    | throwError "proveQuery: datatype {d} is not declared"
+  let csE := toExpr cs
+  let lhs ← mkAppM ``DT.ctorsOf #[ctx.proj `Context 0 |>.proj ``SortContext 2, toExpr d]
+  let rhs := toExpr (some cs)
+  unless ← withTransparency .all (isDefEq lhs rhs) do
+    throwError "proveQuery: datatype context for {d} does not match its declarations"
+  return (cs, csE, ← mkEqRefl rhs)
+
 /-- Chain `applyUF`/`applyUFAux` equations for the value of a UF application at
 `tdi`: proves `lhs = v`. -/
 private partial def applyUFChain (lhs : Lean.Expr) : MetaM EqProof := do
@@ -687,6 +723,33 @@ where
       let rest ← auxChain (← rhsOf p)
       return { rhs := rest.rhs, proof := ← mkEqTrans p rest.proof }
     | _ => throwError "proveQuery: expected a list literal of arguments"
+
+/-- Build the constructor's value arguments without leaving dtArgs in the semantic lambda. -/
+private partial def dtArgsChain (inputTys fields : List TermType) (lhs : Lean.Expr) : MetaM EqProof := do
+  let_expr Subtype.val _ _ args := lhs
+    | throwError "proveQuery: expected a datatype argument value{indentExpr lhs}"
+  let_expr dtArgs ctx tdi rs _ hok := args
+    | throwError "proveQuery: expected dtArgs{indentExpr args}"
+  match inputTys, fields with
+  | [], [] =>
+    EqProof.ofProof (mkAppN (lem `dtArgs_nil_value) #[ctx, tdi, hok])
+  | inputTy :: inputTys, fieldTy :: fields =>
+    let_expr List.cons _ r rs' := ← whnfR rs
+      | throwError "proveQuery: expected a datatype argument list"
+    let fs' := toExpr fields
+    let f ← match inputTy, fieldTy with
+      | .prim pty, .prim pty' =>
+        unless pty == pty' do throwError "proveQuery: datatype field sort mismatch {reprStr inputTy} versus {reprStr fieldTy}"
+        pure (mkAppN (lem `dtArgs_prim_cons_value)
+          #[ctx, toExpr pty, r.getArg! 2, r.getArg! 3, rs', fs', hok, boolTrueRefl, tdi])
+      | .constr d [], .constr d' [] =>
+        unless d == d' do throwError "proveQuery: datatype field sort mismatch {reprStr inputTy} versus {reprStr fieldTy}"
+        pure (mkAppN (lem `dtArgs_dt_cons_value)
+          #[ctx, toExpr d, r.getArg! 2, r.getArg! 3, rs', fs', hok, boolTrueRefl, boolTrueRefl, tdi])
+      | _, _ => throwError "proveQuery: unsupported datatype field {reprStr inputTy} versus {reprStr fieldTy}"
+    let rest ← dtArgsChain inputTys fields (← hypLHS f 1)
+    EqProof.ofProof (mkAppN f #[rest.rhs, rest.proof])
+  | _, _ => throwError "proveQuery: datatype argument and field lengths differ"
 
 /-- Eliminate `buildForall`/`buildExists`: proves `build ... = F`. -/
 private partial def buildQuantChain (nilLem consLem : Name) (lhs : Lean.Expr) : MetaM EqProof := do
@@ -809,6 +872,9 @@ partial def proveTermCore (env : Env) (ctx : Lean.Expr) (t : Term) (tE : Lean.Ex
   | .prim (.int _) =>
     let xE := tE.appArg!.appArg!
     mkRes (.prim .int) (mkApp2 (lem `den_int) ctx xE)
+  | .prim (.real _) =>
+    let xE := tE.appArg!.appArg!
+    mkRes (.prim .real) (mkApp2 (lem `den_real) ctx xE)
   | .prim (.bitvec (n := n) _) =>
     let p ← whnfR tE.appArg!
     mkRes (.prim (.bitvec n)) (mkApp3 (lem `den_bitvec) ctx (p.getArg! 0) (p.getArg! 1))
@@ -824,6 +890,46 @@ partial def proveTermCore (env : Env) (ctx : Lean.Expr) (t : Term) (tE : Lean.Ex
     let hi ← findIdxProof `findIdx_var_head `findIdx_var_tail `findIdx_var_tail_ty TermVar.id (.const ``TermVar []) v vE env.vs
       (ctx.proj `Context 1 |>.proj ``TermContext 0)
     mkRes v.ty (mkAppN (lem `den_var) #[ctx, vE, mkRawNatLit hi.idx, boolTrueRefl, hi.proof])
+  | .app (.datatype_op .tester c) [a] (.prim .bool) =>
+    let #[_, asE, _] := tE.getAppArgs | throwError "proveQuery: bad datatype tester literal"
+    let [aE] ← listElems asE | throwError "proveQuery: tester requires one argument"
+    let ra ← proveTerm env ctx a aE
+    let .constr d [] := ra.ty | throwError "proveQuery: tester argument is not a datatype"
+    let (cs, csE, hcs) ← lookupDatatype env ctx d
+    unless (DT.ctorNamed cs c).isSome do throwError "proveQuery: constructor {c} is not declared in {d}"
+    mkRes (.prim .bool) (mkAppN (lem `den_dt_tester)
+      #[ctx, aE, toExpr d, toExpr c, csE, ra.hE, ra.ftE, ra.pf, hcs, boolTrueRefl])
+  | .app (.datatype_op .constructor c) as (.constr d []) =>
+    let #[_, asE, _] := tE.getAppArgs | throwError "proveQuery: bad datatype constructor literal"
+    let (cs, csE, hcs) ← lookupDatatype env ctx d
+    let some ctor := DT.ctorNamed cs c | throwError "proveQuery: constructor {c} is not declared in {d}"
+    let rs ← proveTerms env ctx as asE
+    let rsE := listExprOf (rs.results.map (·.r)) (resListType ctx) 1
+    let ctorE := toExpr ctor
+    let hc ← mkEqRefl (toExpr (some ctor))
+    let f := mkAppN (lem `den_dt_constructor_values)
+      #[ctx, asE, toExpr d, toExpr c, csE, ctorE, hcs, hc, rsE, boolTrueRefl]
+    let values ← forallBoundedTelescope (← lemType f) (some 3) fun xs _ => do
+      let hValuesTy ← inferType xs[2]!
+      forallBoundedTelescope hValuesTy (some 1) fun tdi body => do
+        let some (_, lhs, _) := body.eq? | throwError "proveQuery: unexpected constructor value hypothesis"
+        (← dtArgsChain (rs.results.map (·.ty)) (ctor.args.map (·.2)) lhs).abstract tdi
+    mkRes (.constr d []) (mkAppN f #[values.fn, rs.proof, values.proof])
+  | .app (.datatype_op .selector sel) [a] ty =>
+    let #[_, asE, _] := tE.getAppArgs | throwError "proveQuery: bad datatype selector literal"
+    let [aE] ← listElems asE | throwError "proveQuery: selector requires one argument"
+    let ra ← proveTerm env ctx a aE
+    let .constr d [] := ra.ty | throwError "proveQuery: selector argument is not a datatype"
+    let (cs, csE, hcs) ← lookupDatatype env ctx d
+    let some (ctor, field, actualTy) := DT.findSel cs sel
+      | throwError "proveQuery: selector {sel} is not declared in {d}"
+    unless actualTy == ty do throwError "proveQuery: selector {sel} has the wrong result type"
+    let uf : UF := { id := sel ++ "$unspec", args := [.constr d []], out := ty }
+    let hi ← lookupUF env ctx uf (toExpr uf)
+    let hf ← mkEqRefl (toExpr (some (ctor, field, ty)))
+    mkRes ty (mkAppN (lem `den_dt_selector)
+      #[ctx, aE, toExpr d, toExpr sel, toExpr ty, csE, toExpr ctor, toExpr field,
+        ra.hE, ra.ftE, ra.pf, hcs, hf, boolTrueRefl, boolTrueRefl, mkRawNatLit hi.idx, hi.proof])
   | .app (.core (.uf uf)) as _ =>
     let #[opE, asE, tyE] := tE.getAppArgs | throwError "proveQuery: bad app literal"
     let ufE := (← whnfR opE).appArg!.appArg!
@@ -961,7 +1067,6 @@ partial def proveTermCore (env : Env) (ctx : Lean.Expr) (t : Term) (tE : Lean.Ex
     let f := mkAppN f #[rb.hE, rb.ftE]
     let quant ← buildQuantChain nilLem consLem (← hypLHS f 2)
     mkRes (.prim .bool) (mkAppN f #[quant.rhs, rb.pf, quant.proof])
-  | _ => throwError "proveQuery: unsupported term {repr t}"
 
 partial def proveTerms (env : Env) (ctx : Lean.Expr) (ts : List Term) (tsE : Lean.Expr) :
     ProveM ResultsProof := do
@@ -1077,8 +1182,8 @@ private partial def buildIFBodyChain (lhs : Lean.Expr) : MetaM EqProof := do
 Close the interpreted-function binders: denote each function body and push its
 semantics into the environment. Proves `bindIFs ... = some ft'`.
 -/
-private partial def bindIFsChain (ufs : List UF) (ifs : List IF) (lhs : Lean.Expr) :
-    MetaM SomeEqProof := do
+private partial def bindIFsChain (ufs : List UF) (ifs : List IF) (lhs : Lean.Expr)
+    (dts : DT.Decls := []) : MetaM SomeEqProof := do
   let #[sctx, vs, ufsE, ifsE, ft] := lhs.getAppArgs | throwError "proveQuery: unexpected bindIFs"
   match ifs with
   | [] =>
@@ -1092,7 +1197,7 @@ private partial def bindIFsChain (ufs : List UF) (ifs : List IF) (lhs : Lean.Exp
     -- binders: h bodyFt F hb hF
     let bodyCtx := (← hypLHS g 3).getArg! 0
     let bodyE ← whnf (mkApp (.const ``IF.body []) iFE)
-    let env : Env := { vs := iF.args.reverse, ufs := ifs'.map IF.toUF ++ ufs }
+    let env : Env := { vs := iF.args.reverse, ufs := ifs'.map IF.toUF ++ ufs, dts }
     let (rb, _) ← (proveTerm env bodyCtx iF.body bodyE).run {}
     unless rb.ty == iF.out do throwError "proveQuery: body of {iF.id} has the wrong type"
     let g := mkAppN g #[rb.hE, rb.ftE]
@@ -1102,7 +1207,7 @@ private partial def bindIFsChain (ufs : List UF) (ifs : List IF) (lhs : Lean.Exp
         (← buildIFBodyChain lhs').abstract tdi
     let bound ← SomeEqProof.ofProof (mkAppN g #[body.fn, rb.pf, body.proof])
     let f := mkApp f bound.rhs
-    let rest ← bindIFsChain ufs ifs' (← hypLHS f 2)
+    let rest ← bindIFsChain ufs ifs' (← hypLHS f 2) dts
     return { rhs := rest.rhs, proof := mkAppN f #[rest.rhs, bound.proof, rest.proof] }
 
 /-- Close the sort context: eliminate uninterpreted-sort binders one at a time.
@@ -1110,9 +1215,6 @@ Proves `bindUSs ... = some ft'`. -/
 private partial def bindUSsChain (lhs : Lean.Expr) : MetaM SomeEqProof := do
   -- lhs = bindUSs uss iss (dts := dts) ft; the datatype list is implicit
   let #[uss, iss, dts, ft] := lhs.getAppArgs | throwError "proveQuery: unexpected bindUSs"
-  -- The closing lemma `denoteQuery_toCore_of` is for queries without datatypes.
-  unless (← whnfR dts).isAppOf ``List.nil do
-    throwError "proveQuery: queries over datatypes are not supported"
   match_expr ← whnfR uss with
   | List.nil _ => return { rhs := ft, proof := mkAppN (lem `bindUSs_nil) #[iss, dts, ft] }
   | List.cons _ us uss' =>
@@ -1126,14 +1228,16 @@ Prove `denoteQuery sc.toCore ts t = some P` for a concrete query, returning
 `P` as `rhs` with the proof. `scE`, `tsE` and `tE` are the expressions denoting
 `sc`, `ts` and `t`.
 -/
-def proveQuery (sc : SanitizedContext) (scE : Lean.Expr) (ts : List Term) (tsE : Lean.Expr)
-    (t : Term) (tE : Lean.Expr) : MetaM SomeEqProof := do
+private def proveBoolQuery (sc : SanitizedContext) (scE : Lean.Expr) (ts : List Term)
+    (tsE : Lean.Expr) (t : Term) (tE : Lean.Expr) (dts : DT.Decls) :
+    MetaM (Lean.Expr × Lean.Expr) := do
   let imp (a b : Term) : Term := .app .implies [a, b] (.prim .bool)
   let body := sc.axms.toList.foldr imp (ts.foldr imp t)
-  let ufs := sc.ufs.toList.reverse
   let ifs := sc.ifs.toList.reverse
   -- Sort synonyms are substituted away before denotation.
   let iss := (mkISContext sc.tySubst).reverse
+  let dts' := dtSubstituteIS iss dts
+  let ufs := dtUnspecUFs dts' ++ sc.ufs.toList.reverse
   let ufs' := if iss.isEmpty then ufs else ufs.map (substituteUFIS iss)
   let ifs' := if iss.isEmpty then ifs else ifs.map (substituteIFIS iss)
   let (body', bodyE, bodyE') ← if iss.isEmpty then
@@ -1150,18 +1254,16 @@ def proveQuery (sc : SanitizedContext) (scE : Lean.Expr) (ts : List Term) (tsE :
       pure (body', toExpr body, ShareCommon.shareCommon' (toExpr body'))
   let ufsE' := toExpr ufs'
   let ifsE' := toExpr ifs'
-  -- no datatypes: the sanitized context carries none
-  let noDts := mkApp (.const ``List.nil [0]) (mkApp2 (.const ``Prod [0, 0]) (.const ``String [])
-    (mkApp (.const ``List [0]) (.const ``Strata.SMT.SMTConstructor [])))
+  let dtsE := toExpr dts'
   let f := mkAppN (lem `denoteBoolTermFromContext_of)
     #[toExpr sc.sorts.toList.reverse, toExpr iss, toExpr ufs, toExpr ifs, bodyE, ufsE', ifsE', bodyE',
-      noDts]
+      dtsE]
   -- binders: h ft ft₁ ft₂ ft₃ hufs hifs htt ht hif huf hus
   let ctx := (← hypLHS f 8).getArg! 0
-  let (r, _) ← (proveTerm { vs := [], ufs := ifs'.map IF.toUF ++ ufs' } ctx body' bodyE').run {}
+  let (r, _) ← (proveTerm { vs := [], ufs := ifs'.map IF.toUF ++ ufs', dts := dts' } ctx body' bodyE').run {}
   unless r.ty == .prim .bool do throwError "proveQuery: query is not boolean"
   let f := mkAppN f #[r.hE, r.ftE]
-  let ifsClosed ← bindIFsChain ufs' ifs' (← hypLHS f 7)
+  let ifsClosed ← bindIFsChain ufs' ifs' (← hypLHS f 7) dts'
   let f := mkApp f ifsClosed.rhs
   let ufsClosed ← bindUFsChain (← hypLHS f 7)
   let f := mkApp f ufsClosed.rhs
@@ -1177,7 +1279,21 @@ def proveQuery (sc : SanitizedContext) (scE : Lean.Expr) (ts : List Term) (tsE :
   let some (_, _, rhs) := (← lemType pDBT).eq? | throwError "proveQuery: unexpected closure lemma"
   let_expr Option.some _ lifted := rhs | throwError "proveQuery: unexpected closure lemma"
   let P := lifted.appArg!
+  return (P, pDBT)
+
+def proveQuery (sc : SanitizedContext) (scE : Lean.Expr) (ts : List Term) (tsE : Lean.Expr)
+    (t : Term) (tE : Lean.Expr) : MetaM SomeEqProof := do
+  let (P, pDBT) ← proveBoolQuery sc scE ts tsE t tE []
   return { rhs := P, proof := mkAppN (.const ``Strata.denoteQuery_toCore_of []) #[scE, tsE, tE, P, pDBT] }
+
+
+def proveQueryDatatypes (sc : SanitizedContext) (scE : Lean.Expr) (ts : List Term)
+    (tsE : Lean.Expr) (t : Term) (tE : Lean.Expr) (dts : DT.Decls) (dtsE : Lean.Expr) :
+    MetaM SomeEqProof := do
+  let (P, pDBT) ← proveBoolQuery sc scE ts tsE t tE dts
+  return {
+    rhs := P
+    proof := mkAppN (.const ``Strata.denoteQuery_toCore_datatypes_of []) #[scE, tsE, tE, dtsE, P, boolTrueRefl, pDBT] }
 
 end ProofGen
 

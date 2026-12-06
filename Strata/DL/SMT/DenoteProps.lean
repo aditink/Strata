@@ -358,6 +358,11 @@ theorem den_int (ctx : Context) (x : Int) :
     denoteTerm ctx (.prim (.int x)) = some ⟨.prim .int, rfl, fun _ => x⟩ := by
   simp [denoteTerm]
 
+theorem den_real (ctx : Context) (x : StrataDDM.Decimal) :
+    denoteTerm ctx (.prim (.real x)) =
+      some ⟨.prim .real, rfl, fun _ => Strata.Util.Real.ofRat x.toRat⟩ := by
+  simp [denoteTerm]
+
 /-- Negation denotes the logical negation of its argument's denotation. -/
 theorem den_not (ctx : Context) (a : Term) (rt : TermType) (h : (denoteSort ctx.sctx (.prim .bool)).isSome)
     (fa : (tdi : TermDenoteInput ctx) → (denoteSort ctx.sctx (.prim .bool)).get h ⟨tdi.sΓ, tdi.hsΓ⟩)
@@ -1287,6 +1292,140 @@ theorem dtSelect_dt {sctx : SortContext} {sΓ : SortDenoteInput sctx} {d d' : St
     · next hnone => rw [hds] at hnone; cases hnone
     · next d₂ hsome =>
       obtain rfl : d₂ = d' := Option.some.inj (hsome.symm.trans hds)
+      rfl
+
+theorem den_dt_tester (ctx : Context) (a : Term) (d c : String)
+    (cs : List SMTConstructor) (h : (denoteSort ctx.sctx (.constr d [])).isSome)
+    (aSem : SemFun ctx (.constr d []) h)
+    (ha : denoteTerm ctx a = some ⟨.constr d [], h, aSem⟩)
+    (hcs : DT.ctorsOf ctx.sctx.dts d = some cs)
+    (hc : (DT.ctorNamed cs c).isSome = true) :
+    denoteTerm ctx (.app (.datatype_op .tester c) [a] (.prim .bool)) =
+      some ⟨.prim .bool, rfl, fun tdi =>
+        DT.tester c (denoteSortDt_Some (DT.declared_of_ctorsOf hcs) h ▸ aSem tdi)⟩ := by
+  simp only [denoteTerm, ha, Option.bind_eq_bind, Option.bind_some, Option.pure_def]
+  split
+  · next hn => rw [hcs] at hn; cases hn
+  · next actual hs =>
+    have he : actual = cs := Option.some.inj (hs.symm.trans hcs)
+    subst actual
+    simp only [hc, ↓reduceIte]
+
+theorem dtArgs_nil_value (ctx : Context) (tdi : TermDenoteInput ctx)
+    (hok : dtArgsOK ctx [] [] = true) : (dtArgs ctx tdi [] [] hok).val = [] := by
+  rfl
+
+theorem dtArgs_prim_cons_value (ctx : Context) (pty : TermPrimType)
+    (h : (denoteSort ctx.sctx (.prim pty)).isSome)
+    (res : SemFun ctx (.prim pty) h) (rs : List (TermDenoteResult ctx)) (fs : List TermType)
+    (hok : dtArgsOK ctx (⟨.prim pty, h, res⟩ :: rs) (.prim pty :: fs) = true)
+    (hTail : dtArgsOK ctx rs fs = true) (tdi : TermDenoteInput ctx)
+    (values : List (DT.DArg (DtPayload ctx.sctx ⟨tdi.sΓ, tdi.hsΓ⟩)))
+    (hvalues : (dtArgs ctx tdi rs fs hTail).val = values) :
+    (dtArgs ctx tdi (⟨.prim pty, h, res⟩ :: rs) (.prim pty :: fs) hok).val =
+      .prim ⟨pty, denoteSortPrim_Some h ▸ res tdi⟩ :: values := by
+  change .prim ⟨pty, denoteSortPrim_Some h ▸ res tdi⟩ ::
+    (dtArgs ctx tdi rs fs hTail).val = _
+  exact congrArg (fun tail => DT.DArg.prim ⟨pty, denoteSortPrim_Some h ▸ res tdi⟩ :: tail) hvalues
+
+theorem dtArgs_dt_cons_value (ctx : Context) (d : String)
+    (h : (denoteSort ctx.sctx (.constr d [])).isSome)
+    (res : SemFun ctx (.constr d []) h) (rs : List (TermDenoteResult ctx)) (fs : List TermType)
+    (hok : dtArgsOK ctx (⟨.constr d [], h, res⟩ :: rs) (.constr d [] :: fs) = true)
+    (hTail : dtArgsOK ctx rs fs = true) (hd : ctx.sctx.isDatatype d = true)
+    (tdi : TermDenoteInput ctx)
+    (values : List (DT.DArg (DtPayload ctx.sctx ⟨tdi.sΓ, tdi.hsΓ⟩)))
+    (hvalues : (dtArgs ctx tdi rs fs hTail).val = values) :
+    (dtArgs ctx tdi (⟨.constr d [], h, res⟩ :: rs) (.constr d [] :: fs) hok).val =
+      .dt ((denoteSortDt_Some hd h ▸ res tdi) :
+        DT.Carrier ctx.sctx.dts (dtSorted ctx.sctx ⟨tdi.sΓ, tdi.hsΓ⟩) d).val :: values := by
+  change .dt ((denoteSortDt_Some hd h ▸ res tdi) :
+    DT.Carrier ctx.sctx.dts (dtSorted ctx.sctx ⟨tdi.sΓ, tdi.hsΓ⟩) d).val ::
+    (dtArgs ctx tdi rs fs hTail).val = _
+  exact congrArg (fun tail => DT.DArg.dt ((denoteSortDt_Some hd h ▸ res tdi) :
+    DT.Carrier ctx.sctx.dts (dtSorted ctx.sctx ⟨tdi.sΓ, tdi.hsΓ⟩) d).val :: tail) hvalues
+
+theorem den_dt_constructor (ctx : Context) (args : List Term) (d c : String)
+    (cs : List SMTConstructor) (ctor : SMTConstructor)
+    (hcs : DT.ctorsOf ctx.sctx.dts d = some cs)
+    (hc : DT.ctorNamed cs c = some ctor)
+    (rs : List (TermDenoteResult ctx)) (ha : denoteTerms ctx args = some rs)
+    (hok : dtArgsOK ctx rs (ctor.args.map (·.2)) = true) :
+    denoteTerm ctx (.app (.datatype_op .constructor c) args (.constr d [])) =
+      some ⟨.constr d [], denoteSortDt_isSome (DT.declared_of_ctorsOf hcs), fun tdi =>
+        let ⟨values, hvalues⟩ := dtArgs ctx tdi rs (ctor.args.map (·.2)) hok
+        (denoteSortDt_Some (DT.declared_of_ctorsOf hcs)
+          (denoteSortDt_isSome (DT.declared_of_ctorsOf hcs))).symm ▸
+          (⟨.mk c values, .mk hcs hc hvalues⟩ :
+            DT.Carrier ctx.sctx.dts (dtSorted ctx.sctx ⟨tdi.sΓ, tdi.hsΓ⟩) d)⟩ := by
+  simp only [denoteTerm, Option.pure_def]
+  split
+  · next hn => rw [hcs] at hn; cases hn
+  · next actual hs =>
+    have he : actual = cs := Option.some.inj (hs.symm.trans hcs)
+    subst actual
+    split
+    · next hn => rw [hc] at hn; cases hn
+    · next actualCtor hsCtor =>
+      have he : actualCtor = ctor := Option.some.inj (hsCtor.symm.trans hc)
+      subst actualCtor
+      simp only [ha, hok, Option.bind_eq_bind, Option.bind_some, ↓reduceDIte]
+
+theorem den_dt_constructor_values (ctx : Context) (args : List Term) (d c : String)
+    (cs : List SMTConstructor) (ctor : SMTConstructor)
+    (hcs : DT.ctorsOf ctx.sctx.dts d = some cs)
+    (hc : DT.ctorNamed cs c = some ctor)
+    (rs : List (TermDenoteResult ctx))
+    (hok : dtArgsOK ctx rs (ctor.args.map (·.2)) = true)
+    (values : (tdi : TermDenoteInput ctx) →
+      List (DT.DArg (DtPayload ctx.sctx ⟨tdi.sΓ, tdi.hsΓ⟩)))
+    (ha : denoteTerms ctx args = some rs)
+    (hvalues : ∀ tdi, (dtArgs ctx tdi rs (ctor.args.map (·.2)) hok).val = values tdi) :
+    denoteTerm ctx (.app (.datatype_op .constructor c) args (.constr d [])) =
+      some ⟨.constr d [], denoteSortDt_isSome (DT.declared_of_ctorsOf hcs), fun tdi =>
+        (denoteSortDt_Some (DT.declared_of_ctorsOf hcs)
+          (denoteSortDt_isSome (DT.declared_of_ctorsOf hcs))).symm ▸
+          (⟨.mk c (values tdi), .mk hcs hc ((hvalues tdi) ▸
+            (dtArgs ctx tdi rs (ctor.args.map (·.2)) hok).property)⟩ :
+            DT.Carrier ctx.sctx.dts (dtSorted ctx.sctx ⟨tdi.sΓ, tdi.hsΓ⟩) d)⟩ := by
+  rw [den_dt_constructor ctx args d c cs ctor hcs hc rs ha hok]
+  congr 1
+  congr 1
+  funext tdi
+  apply congrArg (cast (denoteSortDt_Some (DT.declared_of_ctorsOf hcs)
+    (denoteSortDt_isSome (DT.declared_of_ctorsOf hcs))).symm)
+  apply Subtype.ext
+  exact congrArg (DT.DVal.mk c) (hvalues tdi)
+
+theorem den_dt_selector (ctx : Context) (a : Term) (d sel : String)
+    (ty : TermType) (cs : List SMTConstructor) (ctor : SMTConstructor) (field : Nat)
+    (h : (denoteSort ctx.sctx (.constr d [])).isSome)
+    (aSem : SemFun ctx (.constr d []) h)
+    (ha : denoteTerm ctx a = some ⟨.constr d [], h, aSem⟩)
+    (hcs : DT.ctorsOf ctx.sctx.dts d = some cs)
+    (hf : DT.findSel cs sel = some (ctor, field, ty))
+    (hTy : (denoteSort ctx.sctx ty).isSome)
+    (hTys : (denoteFunSort ctx.sctx [.constr d []] ty).isSome) (i : Nat)
+    (hi : ctx.tctx.ufs.findIdx?
+      (· == { id := sel ++ "$unspec", args := [.constr d []], out := ty }) = some i) :
+    denoteTerm ctx (.app (.datatype_op .selector sel) [a] ty) =
+      some ⟨ty, hTy, fun tdi =>
+        dtSelect ctx.sctx ⟨tdi.sΓ, tdi.hsΓ⟩ hcs sel ty hTy
+          (@applyUF ctx [.constr d []] ty hTys tdi (lookupUF (h := hTys) hi tdi)
+            [⟨.constr d [], h, aSem⟩] (argTypesAlign_self ⟨.constr d [], h, aSem⟩))
+          (denoteSortDt_Some (DT.declared_of_ctorsOf hcs) h ▸ aSem tdi)⟩ := by
+  simp only [denoteTerm, ha, Option.bind_eq_bind, Option.bind_some, Option.pure_def]
+  split
+  · next hn => rw [hcs] at hn; cases hn
+  · next actual hs =>
+    have he : actual = cs := Option.some.inj (hs.symm.trans hcs)
+    subst actual
+    simp only [hf, hTy, hTys, ↓reduceIte, ↓reduceDIte]
+    split
+    · next hn => rw [hi] at hn; cases hn
+    · next actualIndex hsIndex =>
+      have he : actualIndex = i := Option.some.inj (hsIndex.symm.trans hi)
+      subst actualIndex
       rfl
 
 end Strata.SMT.DenoteProps

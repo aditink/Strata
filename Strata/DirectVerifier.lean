@@ -28,7 +28,6 @@ namespace Strata.DirectVerifier
 open Strata.SMT
 
 deriving instance DecidableEq for SMTConstructor
-deriving instance ToExpr for SMTConstructor
 
 structure Options where
   procedure : String

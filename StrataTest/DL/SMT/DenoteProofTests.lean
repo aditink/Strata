@@ -248,3 +248,44 @@ run_meta do
     -- `true`: the goal claims to omit the binders, as a wrong gate would.
     let r ← withLocalDeclD `h P fun h => Strata.Meta.denotationOfGoal 0 true den.rhs P h
     logInfo m!"{label}: {if r.isSome then "accepted" else "refused"}"
+
+
+/-! Datatype queries use the same proof producer for constructors, selectors and
+interpreted function bodies, with unspecified selector functions in the context. -/
+
+namespace Strata.DenoteProofTests
+
+private def boxDatatypes : DT.Decls :=
+  [("Box", [⟨"MkBox", [("value", I)]⟩])]
+private def box : UF := ⟨"b", [], .constr "Box" []⟩
+private def readBox : IF :=
+  ⟨"read", [⟨"x", .constr "Box" []⟩], I,
+    ap (.datatype_op .selector "value") [v "x" (.constr "Box" [])] I, false⟩
+
+end Strata.DenoteProofTests
+
+/-- info: datatype queries kernel-checked -/
+#guard_msgs in
+open Strata.DenoteProofTests in
+run_meta do
+  let sc := ctxOf [box] [] [] [readBox]
+  let b := c "b" (.constr "Box" [])
+  let ts := [eq b (ap (.datatype_op .constructor "MkBox") [.prim (.int 7)] (.constr "Box" []))]
+  let cases : List (String × SMT.Term) := [
+    ("selector_if", eq (f1 "read" b (.constr "Box" []) I) (.prim (.int 7))),
+    ("tester", ap (.datatype_op .tester "MkBox") [b] B),
+    ("real_literal", eq (.prim (.real ⟨0, 0⟩)) (.prim (.real ⟨0, 0⟩)))]
+  for (label, t) in cases do
+    let den ← SMT.ProofGen.proveQueryDatatypes sc (toExpr sc) ts (toExpr ts) t (toExpr t)
+      boxDatatypes (toExpr boxDatatypes)
+    let ty := mkApp3 (.const ``Eq [1]) (mkApp (.const ``Option [0]) (.sort 0))
+      (mkApp4 (.const ``denoteQuery [])
+        (mkApp (.const ``SanitizedContext.toCore []) (toExpr sc)) (toExpr ts) (toExpr t)
+        (toExpr (some boxDatatypes)))
+      (mkApp2 (.const ``Option.some [0]) (.sort 0) den.rhs)
+    addDecl (.thmDecl {
+      name := `Strata.DenoteProofTests.datatype ++ label.toName
+      levelParams := []
+      type := ty
+      value := den.proof })
+  logInfo "datatype queries kernel-checked"
