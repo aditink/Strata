@@ -13,6 +13,8 @@ import all Strata.DL.SMT.Op
 import all Strata.Languages.Core.SMTEncoder
 import all Strata.Util.OrderedSet
 import all Strata.Util.OrderedSetProps
+import Strata.Util.RealProps
+import all StrataDDM.Util.DecimalRat
 
 /-! # Denotation of datatype operations
 
@@ -229,5 +231,32 @@ example : (denoteQuery {} [] (testerT "Red" redT)
 /-- Real-valued datatype fields use Strata's real-number type. -/
 example : dtArgSortOK { dts := [("RBox", [⟨"B", [("RBox..r", .prim .real)]⟩])] }
     (.prim .real) = true := by rfl
+
+private def decimalT (mantissa exponent : Int) : Term :=
+  .prim (.real { mantissa, exponent })
+
+example : ∃ P, denoteColorBox (eqT (decimalT (-125) (-2)) (decimalT (-1250) (-3))) = some P ∧ P := by
+  refine ⟨_, rfl, ?_⟩
+  intro _ _ _
+  exact Strata.Util.Real.ofRat_inj.mpr (by decide)
+
+example : ∃ P, denoteColorBox (eqT (decimalT (-125) (-2)) (decimalT 125 (-2))) = some P ∧ ¬ P := by
+  refine ⟨_, rfl, ?_⟩
+  intro h
+  have hrat := Strata.Util.Real.ofRat_inj.mp (h (fun _ => 0) (fun _ => 0) (fun _ => 0))
+  exact (by decide : ¬ (({ mantissa := -125, exponent := -2 } : StrataDDM.Decimal).toRat =
+    ({ mantissa := 125, exponent := -2 } : StrataDDM.Decimal).toRat)) hrat
+
+private def realBranchFn : IF :=
+  { id := "realBranch", args := [⟨"b", .prim .bool⟩], out := .prim .bool,
+    body := .app .ite [.var ⟨"b", .prim .bool⟩, .prim (.bool true), eqT (decimalT 0 0) (decimalT 1 0)] (.prim .bool) }
+
+private noncomputable def realBranchQuery (b : Bool) : Option Prop :=
+  (denoteBoolTermFromContext [] [] [] [realBranchFn]
+    (.app (.uf realBranchFn.toUF) [.prim (.bool b)] (.prim .bool)) colorBox).map PLift.down
+
+-- Denoting an interpreted function traverses both branches, including the real literals.
+example : (realBranchQuery true).isSome := by rfl
+example : (realBranchQuery false).isSome := by rfl
 
 end Strata.SMT.DT.Test

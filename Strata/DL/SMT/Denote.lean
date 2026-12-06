@@ -9,6 +9,7 @@ public import Strata.DL.SMT.SmtArray
 public import Strata.DL.SMT.DenoteDatatypes
 public import Strata.Languages.Core.SMTEncoder
 public import Strata.Util.Real
+import StrataDDM.Util.DecimalRat
 import Std.Tactic.BVDecide.Normalize.Prop
 
 public section
@@ -862,6 +863,8 @@ and semantics when successful.
     chainable ctx (.prim .int) rfl (fun _ => @GT.gt Int _) as
   | .prim (.int x) =>
     return ⟨.prim .int, rfl, fun _ => x⟩
+  | .prim (.real x) =>
+    return ⟨.prim .real, rfl, fun _ => Strata.Util.Real.ofRat x.toRat⟩
   | .app .neg [x] _ =>
     let ⟨.prim .int, _, x⟩ ← denoteTerm ctx x | none
     return ⟨.prim .int, rfl, fun Γ => @Neg.neg Int _ (x Γ)⟩
