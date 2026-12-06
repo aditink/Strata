@@ -1128,7 +1128,14 @@ theorem Term.denoteTyped_denoteTerm_agree
       refine ⟨rfl, ?_⟩
       simp only [ValEquiv, Term.denoteTyped, toTVal, PrimValEquiv]
       exact (eq_of_heq (cast_heq _ _)).symm
-    | real r => simp only [denoteTerm, reduceCtorEq] at hden
+    | real r =>
+      have hτ : τ = .prim .real := Term.typeCheck_prim_inv htc
+      subst hτ
+      simp only [denoteTerm, Option.pure_def, Option.some.injEq] at hden
+      subst hden
+      refine ⟨rfl, ?_⟩
+      simp only [ValEquiv, Term.denoteTyped, toTVal, PrimValEquiv]
+      exact (eq_of_heq (cast_heq _ _)).symm
   | var v =>
     obtain ⟨_, hvτ⟩ := Term.typeCheck_var_inv htc
     subst hvτ
